@@ -1,0 +1,331 @@
+"""Metadata extraction through yt-dlp."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from reelbrain.worker.downloaders import (
+    DEFAULT_SLEEP_REQUEST_S,
+    DownloadError,
+    download_with_gallerydl,
+    download_with_instaloader,
+    download_with_ytdlp,
+    failure_reason,
+)
+
+Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+@dataclass(frozen=True)
+class Metadata:
+    caption: str | None
+    author: str | None
+    upload_date: str | None
+    duration_s: float | None
+
+
+class ExtractError(RuntimeError):
+    """A typed yt-dlp extraction failure."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class MediaResult:
+    has_video: bool
+    audio_created: bool
+    frame_count: int
+    frame_text: str = ""
+    transcript: str = ""
+    source_language: str | None = None
+
+
+def _default_runner(**kwargs: Any) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(**kwargs)
+
+
+def _failure_reason(stderr: str) -> str:
+    return failure_reason(stderr)
+
+
+def _upload_date(value: object) -> str | None:
+    text = str(value or "")
+    if len(text) != 8 or not text.isdigit():
+        return None
+    try:
+        return datetime.strptime(text, "%Y%m%d").date().isoformat()
+    except ValueError:
+        return None
+
+
+def fetch_metadata(
+    url: str,
+    *,
+    timeout_s: int = 120,
+    cookies_from_browser: str | None = None,
+    cookies_file: str | None = None,
+    runner: Runner | None = None,
+) -> Metadata:
+    """Run yt-dlp without downloading media and return normalized metadata."""
+    args = [
+        "yt-dlp",
+        "--dump-json",
+        "--no-download",
+        "--no-warnings",
+        "--socket-timeout",
+        str(timeout_s),
+    ]
+    if cookies_from_browser:
+        args.extend(["--cookies-from-browser", cookies_from_browser])
+    if cookies_file:
+        args.extend(["--cookies", cookies_file])
+    args.append(url)
+    execute = runner or _default_runner
+    try:
+        completed = execute(
+            args=args,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ExtractError("timeout", f"yt-dlp timed out for {url}") from error
+    except OSError as error:
+        raise ExtractError("failed", f"could not run yt-dlp for {url}") from error
+
+    if completed.returncode != 0:
+        reason = _failure_reason(completed.stderr or "")
+        raise ExtractError(reason, completed.stderr.strip() or "yt-dlp failed")
+    try:
+        payload = json.loads(completed.stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise ExtractError("invalid_output", "yt-dlp returned invalid JSON") from error
+    if not isinstance(payload, dict):
+        raise ExtractError("invalid_output", "yt-dlp returned a non-object JSON value")
+
+    duration = payload.get("duration")
+    try:
+        normalized_duration = float(duration) if duration is not None else None
+    except (TypeError, ValueError):
+        normalized_duration = None
+    return Metadata(
+        caption=payload.get("description") or None,
+        author=payload.get("uploader") or payload.get("channel") or None,
+        upload_date=_upload_date(payload.get("upload_date")),
+        duration_s=normalized_duration,
+    )
+
+
+def _download_primary(
+    url: str,
+    job_dir: Path,
+    *,
+    backend: str,
+    timeout_s: int,
+    runner: Runner | None,
+    cookies_from_browser: str | None,
+    cookies_file: str | None,
+    gallerydl_sleep_request_s: str,
+) -> Path | None:
+    if backend == "yt-dlp":
+        return download_with_ytdlp(
+            url,
+            job_dir,
+            timeout_s=timeout_s,
+            runner=runner,
+            cookies_from_browser=cookies_from_browser,
+            cookies_file=cookies_file,
+        )
+    if backend == "gallery-dl":
+        return download_with_gallerydl(
+            url,
+            job_dir,
+            timeout_s=timeout_s,
+            runner=runner,
+            cookies_from_browser=cookies_from_browser,
+            cookies_file=cookies_file,
+            sleep_request_s=gallerydl_sleep_request_s,
+        )
+    raise DownloadError("invalid_config", f"unsupported download backend: {backend}")
+
+
+def _run_instaloader_fallback(
+    url: str,
+    job_dir: Path,
+    *,
+    timeout_s: int,
+    cookies_file: str | None,
+    downloader: Callable[..., Path | str] | None,
+) -> Path:
+    fallback = downloader or download_with_instaloader
+    try:
+        downloaded = fallback(
+            url,
+            dest_dir=job_dir,
+            cookies_file=cookies_file,
+            timeout_s=timeout_s,
+        )
+    except DownloadError:
+        raise
+    except Exception as error:
+        raise DownloadError(
+            "failed", f"instaloader fallback failed ({type(error).__name__})"
+        ) from error
+    video = Path(downloaded)
+    if not video.is_file() or video.stat().st_size == 0:
+        raise DownloadError("empty_media", "instaloader fallback produced no video")
+    return video
+
+
+def extract_media(
+    url: str,
+    *,
+    job_id: int | str,
+    temp_root: Path | str,
+    interval_s: float = 2,
+    timeout_s: int = 120,
+    runner: Runner | None = None,
+    consumer: Callable[[Path, list[Path]], None] | None = None,
+    ocr_enabled: bool = True,
+    max_frames_for_ocr: int = 8,
+    confidence_threshold: float = 0.6,
+    ocr_extractor: Callable[..., str] | None = None,
+    transcriber: Callable[[Path], Any] | None = None,
+    cookies_from_browser: str | None = None,
+    cookies_file: str | None = None,
+    local_video: Path | str | None = None,
+    download_backend: str = "yt-dlp",
+    instaloader_fallback: bool = True,
+    gallerydl_sleep_request_s: str = DEFAULT_SLEEP_REQUEST_S,
+    instaloader_downloader: Callable[..., Path | str] | None = None,
+) -> MediaResult:
+    """Download temporary media, expose artifacts, and always remove the job dir."""
+    if local_video is None and download_backend not in {"yt-dlp", "gallery-dl"}:
+        raise DownloadError(
+            "invalid_config", f"unsupported download backend: {download_backend}"
+        )
+    job_dir = Path(temp_root) / str(job_id)
+    frames_dir = job_dir / "frames"
+    execute = runner or _default_runner
+    try:
+        job_dir.mkdir(parents=True, exist_ok=True)
+        if local_video is not None:
+            video = Path(local_video)
+            if not video.is_file():
+                raise FileNotFoundError("local video file does not exist")
+        else:
+            try:
+                video = _download_primary(
+                    url,
+                    job_dir,
+                    backend=download_backend,
+                    timeout_s=timeout_s,
+                    runner=runner,
+                    cookies_from_browser=cookies_from_browser,
+                    cookies_file=cookies_file,
+                    gallerydl_sleep_request_s=gallerydl_sleep_request_s,
+                )
+            except DownloadError:
+                if not instaloader_fallback:
+                    raise
+                video = _run_instaloader_fallback(
+                    url,
+                    job_dir,
+                    timeout_s=timeout_s,
+                    cookies_file=cookies_file,
+                    downloader=instaloader_downloader,
+                )
+        if video is None:
+            return MediaResult(False, False, 0)
+        audio = job_dir / "audio.wav"
+        execute(
+            args=[
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "pcm_s16le",
+                str(audio),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=True,
+        )
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        execute(
+            args=[
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video),
+                "-vf",
+                f"fps=1/{interval_s},scale=720:-2",
+                str(frames_dir / "%03d.jpg"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=True,
+        )
+        frames = sorted(frames_dir.glob("*.jpg"))
+        frame_text = ""
+        if ocr_enabled and frames and max_frames_for_ocr > 0:
+            if ocr_extractor is None:
+                from reelbrain.worker.ocr import extract_frame_text
+
+                ocr_extractor = extract_frame_text
+            try:
+                frame_text = ocr_extractor(
+                    frames,
+                    max_frames=max_frames_for_ocr,
+                    confidence_threshold=confidence_threshold,
+                    logger=lambda message: logging.getLogger(__name__).warning(
+                        "%s", message
+                    ),
+                )
+            except Exception:
+                logging.getLogger(__name__).exception("OCR failed for media frames")
+        transcript = ""
+        source_language = None
+        if transcriber is not None and audio.exists():
+            try:
+                transcription = transcriber(audio)
+                transcript = str(getattr(transcription, "text", transcription) or "")
+                source_language = getattr(transcription, "language", None)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Transcription failed for extracted audio"
+                )
+        if consumer is not None:
+            consumer(audio, frames)
+        return MediaResult(
+            True,
+            audio.exists(),
+            len(frames),
+            frame_text,
+            transcript,
+            source_language,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("media extraction timed out") from error
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError("media extraction failed") from error
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)

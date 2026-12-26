@@ -1,0 +1,9 @@
+{
+  "schema_validity": 1.0,
+  "category_accuracy": 1.0,
+  "time_sensitive_f1": 1.0,
+  "deadline_precision": 1.0,
+  "deadline_recall": 1.0,
+  "false_deadline_rate": 0.0,
+  "latency_p95_s": 2.9007118999725208
+}

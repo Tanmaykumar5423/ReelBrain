@@ -1,0 +1,33 @@
+services:
+  reelbrain:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: reelbrain:local
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    env_file:
+      - .env
+    environment:
+      TZ: ${TZ:-Asia/Kolkata}
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - reelbrain_data:/app/data
+      - ./imports:/imports:ro
+      - reelbrain_models:/home/reelbrain/.cache
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["run"]
+
+volumes:
+  reelbrain_data:
+  reelbrain_models:

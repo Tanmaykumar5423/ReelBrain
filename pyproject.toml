@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools==75.6.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reelbrain"
+version = "0.1.0"
+description = "A local-first searchable knowledge base for saved Instagram reels."
+requires-python = ">=3.11"
+dependencies = [
+  "APScheduler==3.11.0",
+  "httpx==0.28.1",
+  "imagehash==4.3.1",
+  "numpy==2.2.1",
+  "openai==1.58.1",
+  "Pillow==11.0.0",
+  "pydantic==2.10.4",
+  "pydantic-settings==2.7.0",
+  "python-dotenv==1.0.1",
+  "python-telegram-bot==21.9",
+  "PyYAML==6.0.2",
+  "yt-dlp==2024.12.23",
+]
+
+[project.optional-dependencies]
+dev = [
+  "hypothesis==6.122.3",
+  "pytest==8.3.4",
+  "pytest-asyncio==0.25.0",
+  "pytest-cov==6.0.0",
+  "respx==0.22.0",
+  "ruff==0.9.2",
+]
+local = [
+  "faster-whisper==1.1.0",
+  "fastembed==0.4.2",
+  "rapidocr-onnxruntime==1.4.4",
+]
+download = [
+  "gallery-dl==1.32.23",
+  "instaloader==4.16.1",
+]
+
+[project.scripts]
+reelbrain = "reelbrain.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "unit: deterministic unit tests",
+  "integration: tests crossing module boundaries",
+  "slow: tests using local model fixtures",
+  "live: tests using real network services",
+  "eval: quality evaluation tests",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+src = ["src", "tests", "scripts"]
+extend-exclude = [".lightrag", ".lightrag-venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.format]
+quote-style = "double"

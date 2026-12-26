@@ -1,0 +1,116 @@
+app:
+  timezone: Asia/Kolkata
+  data_dir: ./data
+  log_level: INFO
+
+categories:
+  - {key: ai, label: "AI and ML", description: "Models, tools, agents, papers, prompts, AI news and tutorials"}
+  - {key: dsa, label: "DSA and coding", description: "Data structures, algorithms, LeetCode patterns, competitive programming, system design"}
+  - {key: productivity, label: "Productivity", description: "Study methods, habits, tools, workflows, time management"}
+  - {key: career, label: "Internships and placements", description: "Openings, deadlines, company updates, interview experiences, resume and referral tips, contests and hackathons with dates"}
+  - {key: health, label: "Health and workout", description: "Exercise, nutrition, sleep, mental wellbeing"}
+  - {key: other, label: "Other", description: "Anything else that fits none of the above"}
+
+pipeline:
+  max_duration_s: 300
+  ytdlp_timeout_s: 120
+  cookies_from_browser: null
+  cookies_file: null
+  download_backend: yt-dlp
+  instaloader_fallback: true
+  gallerydl_sleep_request_s: "5.0-8.0"
+  gallerydl_destination: ./data/downloads/instagram
+  gallerydl_archive_file: ./data/downloads/archive.txt
+  keyframe_interval_s: 2
+  max_frames_for_ocr: 8
+  ocr_enabled: true
+  ocr_confidence_threshold: 0.6
+
+transcribe:
+  provider: groq
+  model: base
+  device: cpu
+  compute_type: int8
+  groq_model: whisper-large-v3-turbo
+
+llm:
+  order: [groq, gemini, openrouter, nvidia]
+  local_only: false
+  max_output_tokens: 700
+  temperature: 0.2
+  input_limits_chars: {caption: 2000, transcript: 6000, frame_text: 1500}
+  providers:
+    groq:
+      base_url: https://api.groq.com/openai/v1
+      model: "openai/gpt-oss-120b"
+      key_env: GROQ_API_KEY
+      json_mode: json_object
+      limits: {rpm: 24, tpm: 6400, rpd: 800, tpd: 160000}
+    gemini:
+      base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+      model: "gemini-2.5-flash"
+      key_env: GEMINI_API_KEY
+      json_mode: json_object
+      limits: {rpm: 8, rpd: 150}
+    openrouter:
+      base_url: https://openrouter.ai/api/v1
+      model: "nvidia/nemotron-3.5-lightning:free"
+      fallback_models: ["nvidia/nemotron-3.5-super-vl:free"]
+      extra_body:
+        reasoning:
+          enabled: false
+      key_env: OPENROUTER_API_KEY
+      json_mode: json_object
+      limits: {rpm: 16, rpd: 45}
+    nvidia:
+      base_url: https://integrate.api.nvidia.com/v1
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+      key_env: NVIDIA_API_KEY
+      json_mode: json_object
+      extra_body:
+        chat_template_kwargs:
+          enable_thinking: false
+      limits: {rpm: 12, rpd: 100}
+    ollama:
+      base_url: ${OLLAMA_BASE_URL}
+      model: "<optional local model tag>"
+      key_env: null
+      json_mode: json_object
+      limits: {}
+
+embeddings:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+
+search:
+  fts_k: 20
+  vec_k: 20
+  rrf_k: 60
+  page_size: 5
+  session_ttl_min: 60
+
+reminders:
+  offsets_days: [3, 1, 0]
+  hour_local: 9
+  late_grace_minutes: 60
+  poll_interval_s: 60
+
+digest:
+  weekday: sun
+  hour_local: 19
+  unseen_after_days: 7
+
+backup:
+  enabled: true
+  hour_local: 3
+  keep: 7
+
+worker:
+  poll_interval_s: 3
+  max_attempts: 6
+  backoff_base_s: 120
+  backoff_max_s: 21600
+  stale_running_after_s: 900
+  import_priority: 0
+  live_priority: 10
+  import_min_interval_s: 20
