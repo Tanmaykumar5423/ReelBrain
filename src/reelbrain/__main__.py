@@ -16,6 +16,10 @@ def main(argv: list[str] | None = None) -> int:
         from reelbrain.download_cli import main as download_main
 
         return download_main(arguments[1:])
+    if arguments[:1] == ["facebook-reels"]:
+        from reelbrain.facebook_cli import main as facebook_main
+
+        return facebook_main(arguments[1:])
     parser = argparse.ArgumentParser(prog="reelbrain")
     commands = parser.add_subparsers(dest="command", required=True)
     importer = commands.add_parser("import")
@@ -27,6 +31,13 @@ def main(argv: list[str] | None = None) -> int:
         "download",
         add_help=False,
         help="Download media with gallery-dl (single URL, batch file, or profile)",
+    )
+    commands.add_parser(
+        "facebook-reels",
+        add_help=False,
+        help=(
+            "Collect Facebook profile/page Reel URLs with Chrome (optional Selenium)"
+        ),
     )
     args = parser.parse_args(arguments)
     if args.command == "import":

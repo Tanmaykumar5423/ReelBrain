@@ -45,6 +45,40 @@ def test_import_saved_json_ignores_likes_comments_and_deduplicates(tmp_path):
     assert connection.execute("SELECT DISTINCT priority FROM jobs").fetchone()[0] == 0
 
 
+def test_import_saved_json_supports_facebook_reels_and_deduplicates(tmp_path):
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    (saved / "saved_posts.json").write_text(
+        json.dumps(
+            {
+                "items": [
+                    {"url": "https://www.facebook.com/reel/636216875539019/"},
+                    {"url": "https://m.facebook.com/watch/?v=636216875539019"},
+                    {"url": "https://www.instagram.com/reel/ONE/"},
+                    {"url": "https://www.facebook.com/creator/reels/"},
+                ]
+            }
+        )
+    )
+    connection = connect(":memory:", load_vector_extension=False)
+
+    result = import_path(tmp_path, connection)
+
+    assert result.found == 2
+    assert result.new == 2
+    assert result.already_saved == 0
+    assert result.shortcodes == ["fb_636216875539019", "ONE"]
+    rows = {
+        row["shortcode"]: row["url"]
+        for row in connection.execute("SELECT shortcode, url FROM reels")
+    }
+    assert rows == {
+        "fb_636216875539019": "https://www.facebook.com/reel/636216875539019/",
+        "ONE": "https://www.instagram.com/reel/ONE/",
+    }
+    assert connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
+
+
 def test_import_html_zip_skips_existing_and_accepts_posts(tmp_path):
     html = tmp_path / "saved.html"
     html.write_text(

@@ -7,14 +7,14 @@ Companion docs: DESIGN.md, ARCHITECTURE.md, TASKS.md, TESTING.md
 
 ## 1. Summary
 
-ReelBrain is a personal tool that turns saved Instagram reels into a searchable, categorized, time-aware knowledge base. The user shares a reel to a Telegram bot. ReelBrain extracts the content (caption, speech, on-screen text), uses an LLM to produce a summary, category, tags, and any deadline, stores everything locally, and later resurfaces it through search, reminders, and a weekly digest.
+ReelBrain is a personal tool that turns saved Instagram and Facebook reels into a searchable, categorized, time-aware knowledge base. The user shares a reel to a Telegram bot. ReelBrain extracts the content (caption, speech, on-screen text), uses an LLM to produce a summary, category, tags, and any deadline, stores everything locally, and later resurfaces it through search, reminders, and a weekly digest.
 
 Hard constraint: **total running cost must be $0.** No paid APIs, no paid hosting, no credit card on file.
 
 ## 2. Problem
 
 - Useful reels (AI, DSA, productivity, internship and placement updates, health and workout) get saved and never revisited.
-- When the user later needs a specific reel, Instagram's saved list has no usable search, so it cannot be found.
+- When the user later needs a specific reel, Instagram's or Facebook's saved list has no usable search, so it cannot be found.
 - Some reels are only useful at a specific time (an application deadline, an event, a limited-time update), and the user misses them.
 - There is no summary view, so the value of a saved reel is locked behind rewatching it.
 
@@ -33,10 +33,10 @@ Hard constraint: **total running cost must be $0.** No paid APIs, no paid hostin
 
 - Multi-user support, accounts, or sharing between users.
 - A native mobile app or a web UI (Telegram is the only interface in v1).
-- Reading the user's Instagram "Saved" collection directly through scraping or by logging in as the user.
+- Reading the user's Instagram or Facebook "Saved" collection directly through scraping or by logging in as the user. The optional `facebook-reels` collector only scrolls a public profile/page Reels tab in a user-driven Chrome window with manual login; it never reads Saved items or stores credentials.
 - Re-hosting, redistributing, or permanently storing reel video or audio.
 - Image-only posts and carousels with no video (best-effort caption capture only).
-- Real-time sync with Instagram.
+- Real-time sync with Instagram or Facebook.
 
 ## 5. User and context
 
@@ -67,12 +67,13 @@ Priority: P0 = MVP, P1 = needed for daily use, P2 = later.
 
 | ID | Pri | Requirement | Acceptance |
 |---|---|---|---|
-| FR-01 | P0 | Accept an Instagram reel or post URL sent to the bot and acknowledge within 2 seconds. | Bot replies "Saved, processing" before any extraction starts. |
-| FR-02 | P0 | Deduplicate by Instagram shortcode. | Sending the same reel twice (any URL variant) creates one record and replies with the existing card. |
+| FR-01 | P0 | Accept an Instagram reel or post URL or a public Facebook Reel URL sent to the bot and acknowledge within 2 seconds. | Bot replies "Saved, processing" before any extraction starts. |
+| FR-02 | P0 | Deduplicate by shortcode (`ABC123` for Instagram; `fb_<video_id>` for Facebook). | Sending the same reel twice (any URL variant or share link) creates one record and replies with the existing card. |
 | FR-03 | P0 | Ignore every Telegram user except the configured owner. | Messages from other IDs produce no reply and no DB writes. |
 | FR-04 | P1 | Accept multiple URLs in one message, and URLs inside forwarded messages. | Each distinct reel is queued once. |
-| FR-05 | P1 | Resolve Instagram `/share/` links and strip tracking parameters. | Any copy-link or share-sheet URL normalizes to one canonical URL. |
-| FR-06 | P1 | Bulk import from an Instagram data export. | See section 7.6. |
+| FR-05 | P1 | Resolve Instagram `/share/` and Facebook `/share/r/`, `/share/v/`, and `fb.watch/` links and strip tracking parameters. | Any copy-link or share-sheet URL normalizes to one canonical URL. |
+| FR-06 | P1 | Bulk import from an Instagram or Facebook URL export. | See section 7.6. |
+| FR-07 | P1 | Accept Facebook `reel`/`reels`, `watch?v=`, `video.php?v=`, `[user/]videos/<id>`, and share URLs; reject spoofed hosts and URLs with credentials; skip the Instagram-only instaloader fallback for Facebook. | Facebook URLs canonicalize to `https://www.facebook.com/reel/<id>/` or `https://www.facebook.com/watch/?v=<id>` with namespaced `fb_<id>` shortcodes; public Reels download via yt-dlp; typed failure reasons (`unsupported_url`, `not_found`, `private`, `blocked`) are recorded. |
 
 ### 7.2 Processing
 
@@ -124,7 +125,7 @@ Priority: P0 = MVP, P1 = needed for daily use, P2 = later.
 
 | ID | Pri | Requirement | Acceptance |
 |---|---|---|---|
-| FR-60 | P1 | Import from an Instagram export by extracting every reel and post URL from the exported files. | Works for JSON and HTML exports without depending on an exact schema. |
+| FR-60 | P1 | Import from an Instagram or Facebook URL export by extracting every reel and post URL from the exported files. | Works for JSON and HTML exports without depending on an exact schema. |
 | FR-61 | P1 | Imports are low priority and throttled so live shares are never delayed. | A live share during a 200-reel import is processed ahead of queued import jobs. |
 | FR-62 | P1 | Imports are resumable and report progress. | Restarting mid-import loses nothing; `/status` shows progress. |
 
@@ -139,6 +140,7 @@ Priority: P0 = MVP, P1 = needed for daily use, P2 = later.
 | FR-74 | P1 | `/retry <id>` and `/delete <id>` (with confirmation). | Work as described. |
 | FR-75 | P2 | `/reindex` recomputes embeddings (needed after changing the embedding model). | All rows re-embedded. |
 | FR-76 | P2 | Optionally sync stored reels into a local LightRAG graph companion exposed only on loopback. | Setup generates private credentials; dry run and incremental sync skip unchanged reels; an absent or failing companion never affects core processing or the database. |
+| FR-77 | P2 | Optionally collect Reel URLs from a Facebook profile/page Reels tab with a Selenium-driven Chrome window. | `python -m reelbrain facebook-reels <url>` uses a persistent local Chrome profile, waits for manual login unless `--no-wait`, collects deduplicated canonical Reel URLs, and prints, writes `--csv`, and/or queues via `--import`; missing Selenium is an optional `WARN`. |
 
 ## 8. Non-functional requirements
 
@@ -188,11 +190,11 @@ Configurable in `config.yaml`. The LLM must choose exactly one key.
 
 ## 12. Constraints and assumptions
 
-- Instagram offers no official API for saved posts. Capture is by user-initiated sharing and by the user's own data export.
+- Instagram and Facebook offer no official API for saved posts. Capture is by user-initiated sharing and by the user's own data export. Optional Facebook profile/page Reel URL discovery uses Selenium in a user-driven Chrome window with manual login; no credentials are requested or stored by ReelBrain.
 - The target host is Windows 10 using native Windows Python and PowerShell: Intel i5-7300U (2 cores / 4 threads), 7.9 GB RAM with approximately 6 GB used at idle, SSD, and no discrete GPU.
 - On this host, transcription defaults to Groq with lazy local faster-whisper `base` int8 fallback. Ollama is optional and is not installed or required in Phase 0; `llm.local_only` is unsupported on this host.
 - fastembed, RapidOCR, and faster-whisper are lazy-loaded; the worker runs one job at a time. The NumPy vector fallback may cache the embedding matrix in the bot process and refresh it on writes.
-- yt-dlp support for Instagram is unofficial and can break; it is treated as an unreliable dependency.
+- yt-dlp support for Instagram and Facebook Reels is unofficial and can break; it is treated as an unreliable dependency. Facebook profile/page enumeration is not done by yt-dlp and instead uses optional Selenium scrolling in a manually logged-in Chrome profile, which is subject to Facebook login prompts, rate limits, and page changes.
 - Free LLM tiers have changed before and can change again; their limits must be read from each provider's console, not hardcoded as facts. Free OpenRouter and NVIDIA models may emit reasoning/thinking tokens that consume the JSON response budget, so the config carries provider-specific `extra_body` overrides disabling thinking.
 - Optional companions (LightRAG) run in their own isolated environment and are never hard dependencies; the core bot, worker, and tests must work unchanged when they are absent.
 - The host machine is on most of the day. Telegram retains undelivered bot updates for only about 24 hours.
@@ -202,19 +204,20 @@ Configurable in `config.yaml`. The LLM must choose exactly one key.
 
 | Risk | Likelihood | Mitigation |
 |---|---|---|
-| Instagram blocks or changes behavior so yt-dlp fails | High over time | Save URL and caption as `partial`; retry with backoff; update yt-dlp regularly; automatic instaloader fallback; optional gallery-dl backend and local cookies.txt; run from a home IP |
+| Instagram or Facebook blocks or changes behavior so yt-dlp fails | High over time | Save URL and caption as `partial`; retry with backoff; update yt-dlp regularly; automatic instaloader fallback (Instagram only); optional gallery-dl backend and local cookies.txt; run from a home IP |
+| Facebook login prompts, rate limits, or page changes block channel scraping | Medium | Retry `facebook-reels` without `--no-wait` and log in manually in the persistent Chrome profile; keep scrolling conservative; save single public Reels directly or use export URLs |
 | A free LLM tier shrinks or disappears | Medium | Five-provider chain including NVIDIA (Ollama optional); limits live in config. |
 | Wrong deadline causes a wrong reminder | Medium | Confidence field; low confidence triggers a confirmation question instead of reminders; sanity rules reject implausible dates. |
 | Hindi or Hinglish transcription is poor on the small model | Medium | Configurable Whisper model (`small` recommended for Hindi); LLM also uses caption and on-screen text. |
-| Host machine is off for days | Medium | Queue persists; Telegram holds updates about 24 hours; user keeps the reel saved in Instagram as a backup. |
+| Host machine is off for days | Medium | Queue persists; Telegram holds updates about 24 hours; user keeps the reel saved in Instagram/Facebook as a backup. |
 | SQLite extension loading disabled in the user's Python | Medium | Documented fallback: store embeddings as BLOBs and run brute-force cosine search with NumPy (fine under 20,000 rows). |
 | LLM returns malformed JSON | High | Schema validation, one repair retry, then fall through to the next provider. |
-| Instagram terms of service | Low at this scale | Personal use, own content, low volume, no media retention, no login automation. |
+| Instagram/Facebook terms of service | Low at this scale | Personal use, own content, low volume, no media retention, no automated login; the optional Facebook collector relies on the user's own manual Chrome login and keeps its profile local (gitignored `data/`). |
 
 ## 14. Open questions
 
 1. **Resolved:** Windows 10, native Windows Python, Intel i5-7300U, 7.9 GB RAM, no discrete GPU. This selects cloud Groq transcription by default and local faster-whisper `base` int8 only as a lazy fallback. Ollama remains optional and is not required in Phase 0.
-2. Exact structure of the user's Instagram export (varies by export version); the importer is URL-regex based to avoid depending on it. This does not block Phase 0.
+2. Exact structure of the user's Instagram/Facebook export (varies by export version); the importer is URL-regex based to avoid depending on it. This does not block Phase 0.
 3. Whether the user wants a different default digest day and time. The default remains Sunday 19:00 Asia/Kolkata and this does not block Phase 0.
 4. Whether any additional categories are needed beyond the defaults. The six defaults remain in use and this does not block Phase 0.
 
@@ -222,7 +225,7 @@ Configurable in `config.yaml`. The LLM must choose exactly one key.
 
 | Term | Meaning |
 |---|---|
-| Shortcode | The unique ID in an Instagram URL, for example the `ABC123` in `/reel/ABC123/` |
+| Shortcode | The unique ID in a reel URL: the Instagram code `ABC123` in `/reel/ABC123/`, or the namespaced Facebook id `fb_<video_id>` (for example `fb_636216875539019`) |
 | Enrichment | The LLM step that produces summary, category, tags, and deadline |
 | Partial | A reel saved with incomplete data because a pipeline step failed |
 | Provider chain | Ordered list of LLM services tried in turn until one succeeds |

@@ -1,10 +1,10 @@
 # ReelBrain
 
-ReelBrain is a personal Telegram bot that saves Instagram reel links, extracts captions, audio transcripts, and on-screen text, then stores searchable notes in a local SQLite database. It supports hybrid search, deadline reminders, weekly digests, and importing a saved-post export.
+ReelBrain is a personal Telegram bot that saves Instagram and Facebook reel links, extracts captions, audio transcripts, and on-screen text, then stores searchable notes in a local SQLite database. It supports hybrid search, deadline reminders, weekly digests, and importing a saved-post export.
 
-The application is designed for one user and local storage. External calls are made only to Instagram/yt-dlp, Telegram, and whichever free-tier AI providers you configure. No paid API is required. Provider free-tier limits can change; set conservative limits in `config.yaml` and check the provider's current console. Ollama is optional and is not installed or required. An optional companion integration can also sync reels into a local [LightRAG](https://github.com/HKUDS/LightRAG) knowledge graph and WebUI.
+The application is designed for one user and local storage. External calls are made only to Instagram/Facebook via yt-dlp (or Selenium for the optional profile collector), Telegram, and whichever free-tier AI providers you configure. No paid API is required. Provider free-tier limits can change; set conservative limits in `config.yaml` and check the provider's current console. Ollama is optional and is not installed or required. An optional companion integration can also sync reels into a local [LightRAG](https://github.com/HKUDS/LightRAG) knowledge graph and WebUI.
 
-Media downloads use `yt-dlp` by default. Optional extras add an automatic `instaloader` fallback for failed worker downloads and a `gallery-dl` alternative backend plus companion CLI for single Reels, batch URL files, and full profiles. See [Alternative download backends and gallery-dl CLI](#alternative-download-backends-and-gallery-dl-cli-optional).
+Media downloads use `yt-dlp` by default, which handles public Instagram and Facebook Reels. Optional extras add an automatic `instaloader` fallback for failed Instagram worker downloads, a `gallery-dl` alternative backend plus companion CLI for single Reels, batch URL files, and full Instagram profiles, and a Selenium-based collector for Facebook profile/page Reels tabs. See [Alternative download backends and gallery-dl CLI](#alternative-download-backends-and-gallery-dl-cli-optional) and [Facebook Reels](#facebook-reels).
 
 ## Requirements
 
@@ -14,12 +14,13 @@ Media downloads use `yt-dlp` by default. Optional extras add an automatic `insta
 - At least one free-tier provider key: Groq, Gemini, OpenRouter, or NVIDIA
 - Optional local extras for RapidOCR, fastembed, and local faster-whisper fallback
 - Optional download extras for the automatic `instaloader` fallback and the `gallery-dl` alternative backend/CLI (`instaloader==4.16.1`, `gallery-dl==1.32.23`)
+- Optional `facebook` extra (`selenium>=4.6`) for collecting Reel URLs from a Facebook profile/page tab in Chrome
 
 ReelBrain uses SQLite FTS5 and automatically uses its NumPy vector fallback if `sqlite-vec` is unavailable.
 
 ## Run with Docker
 
-Docker runs the bot and its single worker in one CPU-only container. The image includes ffmpeg, yt-dlp, OCR, embeddings, and the optional local Whisper fallback dependencies (it does not bundle the optional `download` extra). The model files download lazily and are kept in a Docker volume. No Ollama installation, GPU, or inbound network port is required.
+Docker runs the bot and its single worker in one CPU-only container. The image includes ffmpeg, yt-dlp, OCR, embeddings, and the optional local Whisper fallback dependencies (it does not bundle the optional `download` or `facebook` extras). The model files download lazily and are kept in a Docker volume. No Ollama installation, GPU, or inbound network port is required.
 
 Install Docker Desktop on Windows or Docker Engine with the Compose plugin on macOS/Linux. On Windows, use Linux containers. From the project folder, create the local environment file and folders:
 
@@ -48,7 +49,7 @@ The SQLite database, logs, temporary processing files, and backups persist in th
 
 To copy the database or backups to the host, use `/export` in Telegram for a consistent database snapshot, or run `docker compose cp reelbrain:/app/data/backups ./backups` after a backup has been created.
 
-To import an Instagram export, place it under `imports/` and run:
+To import an Instagram or Facebook URL export, place it under `imports/` and run:
 
 ```sh
 docker compose exec reelbrain python -m reelbrain import /imports/your-export.zip
@@ -79,7 +80,7 @@ Stop the service with `docker compose down`; this preserves the database and dow
    python -m pip install -e .
    ```
 
-3. For local OCR, semantic search embeddings, and local Whisper fallback, install the optional dependencies with `python -m pip install -e ".[local]"`. For the optional `instaloader` automatic fallback and `gallery-dl` backend/CLI, install the download extra with `python -m pip install -e ".[download]"` (combine them as `".[local,download]"` if you want both). These models and tools load only when used and need additional disk space and memory. On a low-memory computer, skip `[local]` until needed.
+3. For local OCR, semantic search embeddings, and local Whisper fallback, install the optional dependencies with `python -m pip install -e ".[local]"`. For the optional `instaloader` automatic fallback and `gallery-dl` backend/CLI, install the download extra with `python -m pip install -e ".[download]"`. For Facebook profile/page Reel URL collection, install the `facebook` extra with `python -m pip install -e ".[facebook]"`. Combine extras as `".[local,download,facebook]"` if you want all of them. These models and tools load only when used and need additional disk space and memory. On a low-memory computer, skip `[local]` until needed.
 4. Copy `.env.example` to `.env`. Fill in `TELEGRAM_BOT_TOKEN`, `ALLOWED_TELEGRAM_USER_ID`, and at least one of `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, or `NVIDIA_API_KEY`. Keep `.env` private; never send it to anyone or commit it.
 5. Review `config.yaml`. Defaults use Groq-first transcription with local fallback, and the enrichment chain Groq → Gemini → OpenRouter → NVIDIA (Ollama is optional). OpenRouter and NVIDIA entries include request overrides (`extra_body`) that disable thinking so free reasoning models return JSON reliably. Keep models and limits aligned with your current free-tier access. For reels requiring login, set `pipeline.cookies_file` to a local yt-dlp/instaloader/gallery-dl Netscape-format cookie file (never commit or share it; `cookies.txt` is gitignored). `pipeline.cookies_file` is preferred over `pipeline.cookies_from_browser` for all download backends. Download settings default to `download_backend: yt-dlp`, `instaloader_fallback: true`, `gallerydl_sleep_request_s: "5.0-8.0"`, `gallerydl_destination: ./data/downloads/instagram`, and `gallerydl_archive_file: ./data/downloads/archive.txt`; `data/` is local and gitignored.
 6. Check the machine and configuration:
@@ -100,7 +101,7 @@ python -m reelbrain run
 
 This starts the Telegram bot and the single-threaded worker under a supervisor. The supervisor restarts a crashed child with backoff. Use Ctrl+C to stop both processes. Keep the terminal open while using ReelBrain.
 
-The bot is restricted to `ALLOWED_TELEGRAM_USER_ID`. Send it an Instagram reel link to save it. The worker downloads media to a temporary per-job folder and removes it when extraction finishes. Your database, logs, and backups stay under `data/`.
+The bot is restricted to `ALLOWED_TELEGRAM_USER_ID`. Send it an Instagram or Facebook reel link to save it. The worker downloads media to a temporary per-job folder and removes it when extraction finishes. Your database, logs, and backups stay under `data/`.
 
 ## Commands
 
@@ -118,7 +119,7 @@ The bot is restricted to `ALLOWED_TELEGRAM_USER_ID`. Send it an Instagram reel l
 | `/delete <id>` | Ask for confirmation before deleting a reel and related rows |
 | `/export` | Send the SQLite database if it is at most 50 MB |
 | `/stats` | Counts by category |
-| `/import` | Instructions for importing an Instagram export |
+| `/import` | Instructions for importing an Instagram/Facebook URL export |
 
 To import from the command line while the bot and worker are running:
 
@@ -149,6 +150,41 @@ Install the optional tools with `python -m pip install -e ".[download]"`; they a
   Use exactly one of a URL, `--input-file`, or `--profile`. Defaults come from `config.yaml`: `pipeline.gallerydl_destination` (`./data/downloads/instagram`), `pipeline.gallerydl_archive_file` (`./data/downloads/archive.txt`), `pipeline.gallerydl_sleep_request_s` (`5.0-8.0`), and `pipeline.cookies_file` / `pipeline.cookies_from_browser`; override them with `--destination`, `--archive`, `--sleep-request`, `--cookies`, or `--cookies-from-browser`. Every invocation passes `-d`, `--download-archive`, and `--sleep-request`, and profile mode adds `-o include=posts,reels,highlights`. An exported `cookies.txt` is always preferred over browser cookies; missing files, bad profile names, bad sleep ranges, and invalid mode combinations exit with code `2`, and a gallery-dl failure exits non-zero with a clear message (cookie contents are never echoed). The archive lets repeat runs resume and skip already-downloaded media.
 
 Keep `--sleep-request` conservative and use your own exported `cookies.txt` (for example from a browser extension you trust) rather than committing or sharing cookies. Live Instagram downloads depend on your account cookies and Instagram rate limits; they are owner-gated and not exercised by tests.
+
+## Facebook Reels
+
+**Single public Reels.** Send a Facebook Reel URL to the bot or import it from a URL export; the worker uses the same `yt-dlp` download and extraction pipeline as Instagram. Supported URL forms include:
+
+- `https://www.facebook.com/reel/<id>/` and `https://www.facebook.com/reels/<id>/`
+- `https://www.facebook.com/share/r/<code>/` and `https://www.facebook.com/share/v/<code>/` (resolved to the target Reel)
+- `https://www.facebook.com/watch/?v=<id>`, `https://www.facebook.com/video.php?v=<id>`, and `https://www.facebook.com/<user>/videos/<id>/`
+- `https://fb.watch/<code>/` (resolved to the target Reel)
+
+Reel and `/reels/` URLs canonicalize to `https://www.facebook.com/reel/<id>/`. Facebook Reels use the namespaced shortcode `fb_<id>` (for example `fb_636216875539019`) so they cannot collide with Instagram shortcodes. Only Facebook hosts are accepted; `instaloader` fallback is skipped for non-Instagram URLs, and download failures record typed reasons such as `unsupported_url`, `not_found`, `private`, or `blocked` (login/cookies). Public Reels worked with `yt-dlp` in live checks without cookies; private, login-gated, or region-restricted Reels need a local session/cookies and may still be refused. Quote URLs containing `&` in PowerShell, for example `"https://www.facebook.com/watch/?v=1234567890"`.
+
+**Profile/page channel collection (optional).** `yt-dlp` does not enumerate a Facebook profile's Reels tab. To discover Reel URLs from a profile, page, or Reels tab, install Selenium and open the channel in Chrome:
+
+```powershell
+python -m pip install -e ".[facebook]"
+python -m reelbrain facebook-reels "https://www.facebook.com/creator"
+```
+
+The command normalizes a profile URL to its `/reels` tab (or adds `sk=reels_tab` for `profile.php`/`people` URLs), launches Chrome with a persistent profile under `<data_dir>/facebook-chrome-profile` (override with `--profile-dir`), and pauses so you can log in to Facebook manually in that window. Press Enter in the terminal to start scrolling and collecting Reel links. Use `--no-wait` when the saved Chrome profile is already logged in.
+
+```powershell
+# Print canonical Reel URLs (default)
+python -m reelbrain facebook-reels "https://www.facebook.com/creator"
+
+# Save one URL per CSV row
+python -m reelbrain facebook-reels "https://www.facebook.com/creator" --csv fb-reels.csv
+
+# Queue directly into ReelBrain's database for the worker, capped at 25
+python -m reelbrain facebook-reels "https://www.facebook.com/creator" --import --limit 25
+```
+
+Useful options: `--limit N` stops after N Reels, `--scroll-pause` sets seconds between scrolls (default 3.0), `--max-scrolls` caps scroll steps (default 100), and `--config` points at a different `config.yaml` for the data directory. By default URLs are printed to stdout; with `--csv` and/or `--import` the URLs are not also printed. `--import` reuses the normal deduplicating importer and queues one job per new Reel; `--csv` creates parent directories if needed. Exit codes: `0` success, `1` runtime failure or no Reels found, `2` invalid arguments/URL/config, `130` cancelled with Ctrl+C.
+
+Collection requires Chrome plus `selenium`; the interactive login happens only in your local Chrome window. ReelBrain never asks for, prints, or commits Facebook credentials or cookies; the persistent Chrome profile stays under the gitignored `data/` directory by default. Facebook's login prompts, rate limits, and page changes can limit or break channel collection; keep scrolling conservative and retry later if the Reels tab stops loading. A URL that looks truncated after the profile id triggers a warning so you can quote it; the collector adds the Reels tab automatically.
 
 ## Optional LightRAG knowledge graph
 
@@ -258,12 +294,14 @@ For private enrichment/search evaluation, follow the safe local steps in [TESTIN
 
 ## Status and verification
 
-Current build status (52 of 55 tasks complete), final test and lint results, live OCR, provider, LightRAG, and download-backend evidence, screenshots, and the short owner checklist for the remaining data-dependent gates are in [docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md). Remaining open items are T7.4 (throttle tuning on a real backlog import), T8.6 (private 40-reel golden set), and T9.5 (full-library LightRAG sync and quota tuning); steps are in [HANDOFF.md](HANDOFF.md). Live Instagram downloads with cookies/rate limits are owner-gated and were not run automatically.
+Current build status (55 of 58 tasks complete), final test and lint results, live OCR, provider, LightRAG, download-backend, and Facebook Reel evidence, screenshots, and the short owner checklist for the remaining data-dependent gates are in [docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md). Remaining open items are T7.4 (throttle tuning on a real backlog import), T8.6 (private 40-reel golden set), and T9.5 (full-library LightRAG sync and quota tuning); steps are in [HANDOFF.md](HANDOFF.md). Live Instagram downloads with cookies/rate limits are owner-gated and were not run automatically. Live Facebook profile/channel collection with manual Chrome login is also owner-gated and covered offline with fake drivers; public single Facebook Reels were verified live with `yt-dlp`.
 
 ## Troubleshooting
 
 - **yt-dlp can no longer read a public reel:** update the download tools with `python -m pip install -U yt-dlp instaloader gallery-dl` (install the optional extra first with `python -m pip install -e ".[download]"`), restart the bot and worker, and retry. When `instaloader_fallback` is enabled the worker automatically retries with `instaloader` after a yt-dlp failure. Some private or age-restricted reels need cookies; only configure a local cookie source you control.
 - **gallery-dl or instaloader is missing:** run `python scripts/doctor.py`; these are optional checks, so a missing tool is `WARN`, never `FAIL`. Install with `python -m pip install -e ".[download]"` to use the `gallery-dl` worker backend, the `download` CLI, or the automatic `instaloader` fallback. The default yt-dlp path keeps working without them.
+- **Facebook Reel saves only partially or fails:** public single Reels work through `yt-dlp`; private, login-gated, or region-restricted Reels may fail with `blocked` (login/cookies) or `unsupported_url`. Try a public Reel first and keep `yt-dlp` updated. If a Facebook link has `&` parameters in PowerShell, quote the whole URL.
+- **`facebook-reels` says Selenium is unavailable:** install the optional extra with `python -m pip install -e ".[facebook]"` and make sure Chrome is installed. `doctor.py` shows `selenium` as `PASS` or optional `WARN`. No Reels found usually means the Chrome profile is not logged in to Facebook, the URL is not a profile/page, or Facebook rate-limited the Reels tab; retry without `--no-wait` and log in manually. Never share or commit the Chrome profile directory or Facebook cookies; leave `--profile-dir` under the gitignored `data/` directory unless you have another private location.
 - **gallery-dl backend or download CLI errors:** `gallery-dl` must be installed and on `PATH`. `python -m reelbrain download` exits `2` for bad arguments (more than one of URL/`--input-file`/`--profile`, missing input or cookie file, invalid username or sleep range) and `1` when gallery-dl is missing, times out, or exits non-zero. Use exported `cookies.txt` with `--cookies`; it takes precedence over `--cookies-from-browser`. Keep `--sleep-request` conservative, use the archive for resume/dedupe, and never paste cookie contents into logs or issues. Live downloads use your own cookies and are subject to Instagram rate limits.
 - **Metadata-only access fails after a manual download succeeded:** the OCR smoke command can reuse that local video, skip Instagram metadata/download, and combine local OCR with the configured transcription path: `python scripts/smoke_ocr.py "https://www.instagram.com/reel/SHORTCODE/" --video-file "C:\path\to\downloaded.mp4"`. In the worker, if media, transcript/OCR, and enrichment succeed but only metadata lookup fails, the reel is saved as `partial` with its searchable summary and the job completes without a retry loop; `author`, `caption`, `upload_date`, and `duration_s` stay empty until a later run has valid metadata access.
 - **Frequent provider rate limits:** inspect `/status` and run `python scripts/provider_report.py --since YYYY-MM-DD --until YYYY-MM-DD`. Reduce the provider limits in `config.yaml` and/or increase `worker.import_min_interval_s`. Free-tier limits vary by provider and can change.

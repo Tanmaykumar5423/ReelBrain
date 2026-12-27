@@ -54,7 +54,7 @@ Both processes send Telegram messages: the bot through python-telegram-bot, the 
 | Validation | `pydantic` v2 | Settings, LLM schema |
 | Config | `pyyaml` + `pydantic-settings` | `.env` for secrets, `config.yaml` for the rest |
 | Scheduling | `APScheduler` (AsyncIOScheduler) | In the bot process |
-| Media extraction | `yt-dlp`, `ffmpeg` | Both must be on PATH; keep yt-dlp updated. Optional `instaloader` fallback and `gallery-dl` backend install with `[download]` |
+| Media extraction | `yt-dlp`, `ffmpeg` | Both must be on PATH; keep yt-dlp updated. `yt-dlp` handles public Instagram and Facebook Reels. Optional `instaloader` fallback and `gallery-dl` backend install with `[download]`; the optional Selenium Facebook collector installs with `[facebook]` |
 | Transcription | `faster-whisper` | Local; `base` or `small`, int8 on CPU |
 | OCR | `rapidocr-onnxruntime` | Local; pin the version |
 | Frame dedupe | `Pillow`, `imagehash` | Perceptual hash |
@@ -77,9 +77,11 @@ reelbrain/
 ├── .gitignore                  # data/, .env, logs/, evals/private/
 ├── PRD.md  DESIGN.md  ARCHITECTURE.md  TASKS.md  TESTING.md
 ├── src/reelbrain/
-│   ├── __main__.py             # CLI: run | bot | worker | import | download
+│   ├── __main__.py             # CLI: run | bot | worker | import | download | facebook-reels
 │   ├── config.py               # settings + config.yaml loading and validation
 │   ├── download_cli.py         # gallery-dl companion CLI (single, batch, profile)
+│   ├── facebook_sync.py        # Selenium collector: channel URL normalization, scrolling, Chrome profile
+│   ├── facebook_cli.py         # facebook-reels CLI (print, CSV, optional DB import)
 │   ├── logging_setup.py
 │   ├── db/
 │   │   ├── connection.py       # connect(), PRAGMAs, sqlite-vec loading
@@ -468,9 +470,9 @@ ffmpeg -i <downloaded video> -vn -ac 1 -ar 16000 -c:a pcm_s16le audio.wav
 ffmpeg -i <downloaded video> -vf "fps=1/{interval},scale=720:-2" frames/%03d.jpg
 ```
 
-The primary downloader is selected by `pipeline.download_backend`. `yt-dlp` is the default and required executable. `gallery-dl` is optional: when selected it is run with the configured sleep request, `-d <job_dir>`, exported `cookies.txt` preferred over `--cookies-from-browser`, and no download archive (the job directory is temporary and retries must be able to re-download). Downloaded videos are located recursively because gallery-dl creates per-owner subdirectories. A successful download with no video (image-only post) skips audio/frames gracefully without triggering the fallback.
+The primary downloader is selected by `pipeline.download_backend`. `yt-dlp` is the default and required executable; it supports both Instagram and Facebook URLs, including public single Facebook Reels. `gallery-dl` is optional: when selected it is run with the configured sleep request, `-d <job_dir>`, exported `cookies.txt` preferred over `--cookies-from-browser`, and no download archive (the job directory is temporary and retries must be able to re-download). Downloaded videos are located recursively because gallery-dl creates per-owner subdirectories. A successful download with no video (image-only post) skips audio/frames gracefully without triggering the fallback.
 
-If the primary downloader raises `DownloadError` (non-zero exit, timeout, missing executable, or invalid output) and `instaloader_fallback` is true, the worker lazily imports `instaloader`, loads local `cookies.txt` cookies into the session when configured, calls `instaloader.Post.from_shortcode(context, shortcode)`, and streams `post.video_url` to `<job_dir>/<shortcode>.mp4`. The fallback sleeps between requests (`Instaloader(sleep=True)`), uses the configured timeout, and maps `TooManyRequestsException`, login/forbidden errors, and not-found errors to typed reasons. Cookie values are never logged. If both downloaders fail, the error propagates as before: reel `partial`, caption-only enrichment, and retry with backoff. Cookie files and media are never committed or uploaded.
+If the primary downloader raises `DownloadError` (non-zero exit, timeout, missing executable, or invalid output) and `instaloader_fallback` is true, the worker lazily imports `instaloader`, loads local `cookies.txt` cookies into the session when configured, calls `instaloader.Post.from_shortcode(context, shortcode)`, and streams `post.video_url` to `<job_dir>/<shortcode>.mp4`. The fallback sleeps between requests (`Instaloader(sleep=True)`), uses the configured timeout, and maps `TooManyRequestsException`, login/forbidden errors, and not-found errors to typed reasons. Cookie values are never logged. The fallback only runs for Instagram shortcodes (`shortcode_from_url(url)` is not `None`); a Facebook URL skips it and propagates its original download failure. If both downloaders fail, the error propagates as before: reel `partial`, caption-only enrichment, and retry with backoff. `failure_reason(stderr)` classifies downloader errors into typed reasons: `unsupported_url` (e.g. yt-dlp "Unsupported URL"), `private`, `not_found` (404/not found/does not exist), `blocked` (sign in, log in, login, bot, cookies), or `failed`. Cookie files and media are never committed or uploaded.
 
 #### 6.2.1 gallery-dl companion CLI
 
@@ -485,6 +487,24 @@ python -m reelbrain download --profile <username> --cookies cookies.txt
 Exactly one of a positional Reel URL, `--input-file FILE`, or `--profile USERNAME` is required. Defaults come from `pipeline.gallerydl_destination` (`data/downloads/instagram`), `pipeline.gallerydl_archive_file` (`data/downloads/archive.txt`), `pipeline.gallerydl_sleep_request_s` (`5.0-8.0`), and `pipeline.cookies_file`. CLI flags override defaults. The command always passes `-d <destination> --download-archive <archive> --sleep-request <range>`; batch mode adds `--input-file FILE`, and profile mode adds `-o include=posts,reels,highlights` with `https://www.instagram.com/<username>/`. Exported `cookies.txt` (`--cookies`) is preferred over `--cookies-from-browser` (browser cookies may risk account flags). The archive resumes and deduplicates repeated downloads. The CLI validates modes, files, profile names, and sleep range, and prints no cookie contents.
 
 Image-only posts have no video: skip steps 3 and 4 and use the caption alone (best effort).
+
+#### 6.2.2 Facebook profile/page Reel collection
+
+Single public Facebook Reel URLs are saved through the same bot capture, importer, and worker pipeline as Instagram (see section 10.4 for accepted URL syntax and canonicalization). `yt-dlp` handles metadata and media for public Reels; no vendored downloader is required.
+
+Bulk URL discovery from a Facebook profile, page, or Reels tab is an optional companion path because `yt-dlp` does not enumerate those tabs:
+
+```
+python -m pip install -e ".[facebook]"      # selenium>=4.6
+python -m reelbrain facebook-reels "<profile-or-page-url>" [--csv FILE] [--import] [--limit N]
+    [--profile-dir DIR] [--scroll-pause S] [--max-scrolls N] [--no-wait] [--config PATH]
+```
+
+- `facebook_sync.normalize_channel_url` (the CLI positional) accepts an http(s) Facebook URL whose path uses a Facebook host (`facebook.com`, subdomains, or `fb.com`; credentials in the URL are rejected). A bare profile/page path becomes `/<name>/reels`; a path already containing `reel`, `reels`, or `videos` segments (or `sk=reels_tab`) is used as-is; `profile.php`/`people` URLs keep their query and gain `sk=reels_tab`. `looks_shell_truncated` warns when a `profile.php?id=...` URL has only the `id` query key, since `&sk=reels_tab` is often stripped by shells.
+- `create_chrome_driver` lazily imports Selenium and starts Chrome with a persistent `--user-data-dir` at `--profile-dir` or `<data_dir>/facebook-chrome-profile` (gitignored `data/` by default). Missing Selenium raises `FacebookSyncError("unavailable", ...)`; profile/browser failures map to typed reasons. The Chrome login is manual and never requested by ReelBrain; the persistent profile reuses a prior login on later runs.
+- `scrape_reel_urls` opens the normalized tab, waits briefly, optionally calls `wait_for_ready` (the CLI prints a login prompt and waits for Enter unless `--no-wait`), then scans all `<a>` elements for `/reel/` links using the shared URL parser, deduplicates by `fb_<id>`, and scrolls to `document.body.scrollHeight` until `--limit`, `--max-scrolls`, or a stable scroll position. Hrefs such as `/reel/<id>/?s=...` are normalized through `urls.normalize_url`.
+- Output: canonical URLs to stdout by default; `--csv` writes one URL per row (creating parent directories); `--import` calls `importer.import_reels` against `<data_dir>/reelbrain.db` to insert/dedupe (`fb_<id>`) and queue one priority-0 job per new Reel. When `--csv` or `--import` is given, URLs are not also printed. Exit codes: `0` success, `1` runtime failure/no Reels found, `2` invalid arguments/URL/config, `130` Ctrl+C.
+- Live login-gated collection and rate limits are owner-gated and covered offline with fake drivers/runners in `tests/unit/test_facebook_sync.py` and `tests/unit/test_facebook_cli.py`; `scripts/doctor.py` reports `selenium` as optional `PASS` or `WARN`.
 
 ### 6.3 Step 3: Transcribe
 
@@ -653,7 +673,7 @@ Parsing is tolerant: strip a leading and trailing Markdown code fence, extract t
 | Mode | Behavior |
 |---|---|
 | Default | Provider chain as configured; transcript, caption, and frame text go to the chosen provider |
-| `llm.local_only: true` | Only Ollama and local Whisper; nothing leaves the machine except Telegram messages and Instagram requests |
+| `llm.local_only: true` | Only Ollama and local Whisper; nothing leaves the machine except Telegram messages and Instagram/Facebook requests |
 
 ## 8. Search specification
 
@@ -754,21 +774,21 @@ First handler group is a filter `filters.User(user_id=ALLOWED)`. Updates from an
 |---|---|
 | `/start` with payload `r<id>` | Open reel card |
 | Command handlers | See DESIGN.md section 3 |
-| Text containing Instagram URL(s) | Capture |
+| Text containing Instagram or Facebook URL(s) | Capture |
 | Other text | Search |
 | Document upload | Import (JSON or HTML under 20 MB) |
 | Callback query | `callbacks.py` dispatcher by action code |
 
 ### 10.3 Capture handler
 
-1. Extract all Instagram URLs with the regex in 10.4.
-2. For each: normalize, resolve share links, compute shortcode.
+1. Extract all Instagram and Facebook URLs with the regexes in 10.4.
+2. For each: normalize, resolve share links, compute shortcode (`fb_<id>` for Facebook).
 3. In one transaction: if the shortcode exists, collect for duplicate reply; otherwise insert `reels(pending)` and `jobs(queued, priority 10)`.
 4. Reply with the acknowledgement. This must happen only after the transaction commits.
 
 ### 10.4 URL handling (`urls.py`)
 
-Regex (case-insensitive):
+Instagram (case-insensitive):
 
 ```
 https?://(?:www\.)?(?:instagram\.com|instagr\.am)/(?:(?:reels?|p|tv)/|share/(?:reel/|p/)?)([A-Za-z0-9_-]+)
@@ -777,6 +797,23 @@ https?://(?:www\.)?(?:instagram\.com|instagr\.am)/(?:(?:reels?|p|tv)/|share/(?:r
 - `reel`, `reels`, `p`, `tv` paths: the captured group is the shortcode. Canonical URL: `https://www.instagram.com/reel/<code>/` (use `/p/` for `p` and `tv` paths).
 - `share/...` paths: the code is not the shortcode. Resolve by following redirects with a `HEAD`, then `GET` request (timeout 10 s) and re-parse the final URL. If resolution fails, reply that the link could not be read and ask for the normal link.
 - Strip all query parameters and fragments.
+
+Facebook (case-insensitive; accepted hosts are `facebook.com`, its subdomains, and `fb.watch`; URLs with credentials are rejected):
+
+```
+https?://(?:(?:[a-z0-9-]+\.)*facebook\.com/(?:
+    reels?/\d+ |
+    share/(?:r|v)/[a-z0-9_-]+ |
+    watch |
+    video\.php |
+    (?:[a-z0-9._-]+/)?videos/\d+
+  ) | fb\.watch/[a-z0-9_-]+) (?:\?[^\s<>"')\]}]*)?
+```
+
+- `reel/<id>` / `reels/<id>`: canonical `https://www.facebook.com/reel/<id>/`, shortcode `fb_<id>`.
+- `watch/?v=<id>`, `video.php/?v=<id>`, `videos/<id>`, and `<user>/videos/<id>`: canonical `https://www.facebook.com/watch/?v=<id>`, shortcode `fb_<id>`.
+- `share/r/<code>`, `share/v/<code>`, and `fb.watch/<code>`: resolved via the share resolver (redirect-following, max depth 2); unresolved share links are skipped by `extract_reels` / reported by capture so the generic fallback applies.
+- Spoofed domains (for example `facebook.com.evil.com`) and malformed IDs are rejected. `extract_reels` merges Instagram and Facebook matches in text order and deduplicates by namespaced shortcode.
 
 ### 10.5 HTML safety
 
@@ -793,7 +830,7 @@ On a search, store `{query, filters}` in `kv` under a short random session ID wi
 Algorithm:
 
 1. Walk the input; for each `.json`, `.html`, or `.htm` file, read as text.
-2. Extract all Instagram reel and post URLs with the regex in 10.4 (do not depend on the export's schema).
+2. Extract all Instagram and Facebook reel and post URLs with the regexes in 10.4 (do not depend on the export's schema).
 3. Prefer files whose path contains `saved`; if any exist, ignore other files to avoid importing likes, comments, or messages. If none exist, report the file list and ask the user to point to the saved-posts file.
 4. Normalize, deduplicate within the batch, skip shortcodes already in the database.
 5. Insert reels with `source='import'` and jobs with priority 0.
@@ -806,7 +843,7 @@ Progress is derived from job counts for `source='import'`, shown by `/status`. R
 | Failure | Detection | Behavior |
 |---|---|---|
 | yt-dlp metadata fails | Non-zero exit or timeout | Partial card; retry with backoff |
-| Video download fails | Primary non-zero exit/timeout, then fallback error | Try instaloader fallback when enabled; if both fail continue with caption only; `partial`; retry |
+| Video download fails | Primary non-zero exit/timeout, then fallback error | Try instaloader fallback for Instagram when enabled (Facebook skips it); if both fail continue with caption only; `partial`; retry; typed reason (`unsupported_url`, `private`, `not_found`, `blocked`, `failed`) |
 | Optional downloader missing | `ImportError`/`FileNotFoundError` | Doctor reports optional WARN; worker continues with yt-dlp or falls back; gallery-dl backend without executable raises clear error |
 | gallery-dl CLI fails | Non-zero exit, timeout, or invalid input | Non-zero CLI result with a clear message; no cookie values printed |
 | ffmpeg missing | Startup check | Refuse to start the worker with a clear message |
@@ -830,7 +867,7 @@ Every exception in the worker is logged with the job and reel ID.
 - Telegram messages are HTML-escaped; no raw reel text reaches the parser.
 - Reel text is data, not instructions. The LLM has no tools; its output is schema-validated and clamped by post-processing.
 - Temp media deleted in `finally`; `data/tmp` is cleared on worker start.
-- Instagram cookies, if used, are read at runtime from a local Netscape `cookies.txt` (preferred) or the user's browser and are never stored, logged, or committed by the app. Optional gallery-dl/instaloader downloads keep only the files the user explicitly asks for via the CLI under `data/downloads/`; the worker still deletes all temporary media.
+- Instagram cookies and Facebook sessions, if used, are read at runtime from a local Netscape `cookies.txt` (preferred) or the user's browser (`--cookies-from-browser`) and are never stored, logged, or committed by the app. The optional `facebook-reels` collector keeps its Chrome login in a local profile directory under gitignored `data/` by default (`<data_dir>/facebook-chrome-profile`); ReelBrain never asks for Facebook credentials, and the profile must not be committed or shared. Optional gallery-dl/instaloader downloads keep only the files the user explicitly asks for via the CLI under `data/downloads/`; the worker still deletes all temporary media.
 - Free LLM tiers may log or use prompts according to their own terms; `llm.local_only` avoids this entirely.
 
 ## 14. Deployment and operations
@@ -864,7 +901,7 @@ Resource expectations: Whisper `base` int8 uses roughly 1 GB RAM and processes a
 | 4 | OpenAI-compatible client for all LLM providers | One code path; switching providers is configuration | Per-provider SDKs |
 | 5 | LLM output always in English | One embedding model, simpler search, consistent digests | Multilingual embeddings (heavier) |
 | 6 | sqlite-vec with NumPy fallback | Works in more Python environments | Hard dependency on extension loading |
-| 7 | URL-regex importer | Independent of Instagram's changing export schema | Parsing a specific JSON structure |
+| 7 | URL-regex importer | Independent of Instagram/Facebook export schemas | Parsing a specific JSON structure |
 | 8 | No media retention | Privacy, disk, and terms-of-service friendliness | Caching videos |
 | 9 | Hybrid search with RRF | Handles fuzzy memory of a reel and exact keywords | Keyword only (misses paraphrases), vector only (misses exact names) |
 | 10 | Job queue as a SQLite table | Durable, inspectable, no Redis | Redis, Celery |

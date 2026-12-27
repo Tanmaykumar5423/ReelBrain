@@ -38,7 +38,7 @@ Estimates are rough focused hours for one developer. Check boxes as you complete
 | M5 | Daily-driver reliable | 8 | 8 |
 | Total MVP to v1 | | | about 43 |
 
-Phase 9 and Phase 10 are post-v1 optional add-ons: provider expansion (OpenRouter request overrides and NVIDIA), the isolated LightRAG graph companion, and alternative download backends (instaloader fallback and gallery-dl). They are tracked separately below and not counted in the MVP hours.
+Phase 9, Phase 10, and Phase 11 are post-v1 optional add-ons: provider expansion (OpenRouter request overrides and NVIDIA), the isolated LightRAG graph companion, alternative download backends (instaloader fallback and gallery-dl), and Facebook Reels (public single Reels plus the optional Selenium profile/page collector). They are tracked separately below and not counted in the MVP hours.
 
 ---
 
@@ -93,8 +93,8 @@ Phase 9 and Phase 10 are post-v1 optional add-ons: provider expansion (OpenRoute
 ## Phase 2: Capture bot
 
 - [x] **T2.1 URL parsing and normalization** (1.5h)
-  `urls.py` per ARCHITECTURE.md 10.4: extract many URLs from text, normalize to canonical form, compute shortcode, resolve `/share/` links with redirects.
-  *Accept:* all cases in TESTING.md section 4.1 pass, including tracking parameters, `/reels/`, `/p/`, mixed text, and unresolved share links.
+  `urls.py` per ARCHITECTURE.md 10.4: extract many Instagram and Facebook URLs from text, normalize to canonical form, compute shortcode (`fb_<video_id>` for Facebook), resolve share links with redirects.
+  *Accept:* all cases in TESTING.md section 4.1 pass, including tracking parameters, `/reels/`, `/p/`, mixed text, unresolved share links, Facebook URL variants, spoofed hosts, and namespaced Facebook shortcodes.
 
 - [x] **T2.2 Bot skeleton and auth** (1.5h) *(needs T1.3)*
   `bot/app.py` builds the application; `auth.py` allowlist filter; `/start` and `/help`.
@@ -102,7 +102,7 @@ Phase 9 and Phase 10 are post-v1 optional add-ons: provider expansion (OpenRoute
 
 - [x] **T2.3 Capture handler** (1.5h) *(needs T2.1, T2.2)*
   Extract URLs, insert reel and job in one transaction, ack after commit, duplicate reply, multi-URL reply.
-  *Accept:* sending the same reel twice yields one row and one job; acknowledgement arrives in under 2 s; non-Instagram URLs get the unsupported message.
+  *Accept:* sending the same reel twice yields one row and one job; acknowledgement arrives in under 2 s; unsupported non-Instagram/Facebook URLs get the unsupported message.
 
 - [x] **T2.4 Renderer** (2h)
   `render.py` implements the templates in DESIGN.md section 4 with HTML escaping, truncation, relative date phrases, and pagination helpers.
@@ -334,6 +334,24 @@ Phase 9 and Phase 10 are post-v1 optional add-ons: provider expansion (OpenRoute
 
 ---
 
+## Phase 11: Facebook Reels (post-v1 add-on)
+
+- [x] **T11.1 Facebook URL parsing, capture, importer, and worker support** (1h)
+  Extend `urls.py` to parse and normalize Facebook `reel`/`reels`, `share/r`, `share/v`, `watch?v=`, `video.php?v=`, `[user/]videos/<id>`, and `fb.watch` URLs with namespaced `fb_<video_id>` shortcodes; share capture/importer/worker paths; skip the `instaloader` fallback for non-Instagram URLs; classify Facebook downloader failures (`unsupported_url`, `not_found`, `private`, `blocked`); update Telegram copy.
+  *Accept:* URL variants, spoofed hosts, credentials, share resolution, deduplication across Instagram/Facebook variants, importer queueing, and failure classification are covered offline; public Facebook Reels download via `yt-dlp`; docs describe the URL syntax and canonical forms.
+  *Verified 2026-12-27:* live `yt-dlp==2024.12.23` metadata/MP4 checks on public Reels (reel `636216875539019`: author `Steven Bartlett`, `2025-07-17`, `60.84` s, `1876018`-byte MP4; reel `1124406203414707`: author `Sonu Paswan`, `2026-11-02`, `20.999` s) and `share/r/1CGJMSBwjW` resolving to reel `1124406203414707`. Offline tests added in `test_urls.py`, `test_capture.py`, `test_downloaders.py`, `test_extract.py`, and `test_importer.py`. Live profile/channel scraping remains owner-gated; no credentials or cookies were requested or stored.
+
+- [x] **T11.2 Optional Selenium Facebook profile/page Reel collector and doctor check** (1.5h)
+  Add `facebook_sync.py` and `facebook_cli.py`: normalize profile/page URLs to a Reels tab, launch Chrome with a persistent profile and manual-login pause (`--no-wait` to skip), scroll and collect deduplicated canonical Reel URLs, and support `--csv`, `--import`, `--limit`, `--profile-dir`, `--scroll-pause`, `--max-scrolls`, and `--config`. Register `python -m reelbrain facebook-reels`, add the optional `[facebook]` extra (`selenium>=4.6`), and report Selenium as optional `PASS`/`WARN` in `scripts/doctor.py`.
+  *Accept:* channel URL normalization, shell-truncation warning, link extraction, scrolling/limits, CSV writing, DB import queueing, exit codes (`0`/`1`/`2`/`130`), and Selenium-unavailable errors are covered offline with fake drivers/runners; persistent profile defaults under gitignored `data/`; no credentials/cookies are printed or committed; live collection documented as owner-gated.
+
+- [x] **T11.3 Tests, documentation, and verification gate for Facebook Reels** (0.5h)
+  Add `tests/unit/test_facebook_sync.py` and `tests/unit/test_facebook_cli.py`; update `README.md`, `ARCHITECTURE.md`, `PRD.md`, `DESIGN.md`, `TESTING.md`, `TASKS.md`, `HANDOFF.md`, and `docs/PROJECT_REPORT.md`; run the full gate.
+  *Accept:* all tests pass offline, `ruff check`/`ruff format --check` pass, docs match the implemented flags/exit codes/limitations, and the pre-existing `data/` media/transcripts are untouched.
+  *Verified 2026-12-27:* `python -m pytest -q` — 390 passed in 12.13 s; `python -m ruff check src tests scripts` — clean; `python -m ruff format --check src tests scripts` — 126 files already formatted. Live channel scraping with manual Chrome login was not run (owner-gated).
+
+---
+
 ## Backlog (post-v1, unscheduled)
 
 - Read-only web search page (FastAPI) over the same database.
@@ -358,7 +376,8 @@ Phase 9 and Phase 10 are post-v1 optional add-ons: provider expansion (OpenRoute
 
 | Risk | Watch for | Response |
 |---|---|---|
-| yt-dlp breaks on Instagram | Many `ExtractError` in logs | Update yt-dlp; check automatic instaloader fallback; confirm partial cards still work; consider cookies.txt or the gallery-dl backend |
+| yt-dlp breaks on Instagram or Facebook | Many `ExtractError` in logs | Update yt-dlp; check automatic instaloader fallback (Instagram only; Facebook skips it); confirm partial cards still work; consider cookies.txt or the gallery-dl backend |
+| Facebook login prompts, rate limits, or page changes block channel scraping | `facebook-reels` finds no Reels, Selenium/Chrome errors, or `blocked` downloads | Retry without `--no-wait` to log in manually in the persistent Chrome profile; keep scrolling conservative; update Selenium/Chrome; fall back to saving single public Reel links |
 | Free-tier limits differ from config | Frequent 429s | Read real limits from consoles; lower soft limits; keep Ollama in the chain |
 | Whisper too slow on host | Jobs over 5 minutes | Use `base`, cap `max_duration_s`, or enable the Groq transcription option |
 | Local model too weak for JSON | Repair attempts on Ollama frequently fail | Use a larger local model or rely on cloud providers first |

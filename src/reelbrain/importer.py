@@ -1,4 +1,4 @@
-"""Import Instagram URLs from Instagram export files."""
+"""Import Instagram and Facebook reel URLs from saved-export files."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import uuid
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -87,6 +88,46 @@ def _result(
     return ImportResult(found, new, already_saved, shortcodes, message, batch_id)
 
 
+def import_reels(
+    reels: Iterable[ReelURL],
+    connection: sqlite3.Connection,
+    *,
+    batch_id: str | None = None,
+) -> ImportResult:
+    """Insert unique reels and enqueue one import job per newly saved reel."""
+    urls: dict[str, ReelURL] = {}
+    for reel in reels:
+        urls.setdefault(reel.shortcode, reel)
+    found = len(urls)
+    batch_id = batch_id or uuid.uuid4().hex
+    new_shortcodes: list[str] = []
+    already_saved = 0
+    with connection:
+        for reel in urls.values():
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO reels(shortcode, url, source, import_batch) "
+                "VALUES (?, ?, 'import', ?)",
+                (reel.shortcode, reel.canonical, batch_id),
+            )
+            if cursor.rowcount == 0:
+                already_saved += 1
+                continue
+            connection.execute(
+                "INSERT INTO jobs(reel_id, priority) VALUES (?, 0)",
+                (cursor.lastrowid,),
+            )
+            new_shortcodes.append(reel.shortcode)
+    return _result(
+        found,
+        len(new_shortcodes),
+        already_saved,
+        new_shortcodes,
+        f"Import complete: found {found}, new {len(new_shortcodes)}, "
+        f"already saved {already_saved}.",
+        batch_id,
+    )
+
+
 def import_path(
     path: str | Path,
     connection: sqlite3.Connection,
@@ -147,36 +188,8 @@ def import_path(
                 f"'saved'. Found: {names}",
             )
         selected = saved or candidates
-        urls: dict[str, ReelURL] = {}
+        reels: list[ReelURL] = []
         for candidate in selected:
-            for reel in _read_urls(candidate):
-                urls.setdefault(reel.shortcode, reel)
+            reels.extend(_read_urls(candidate))
 
-    found = len(urls)
-    batch_id = batch_id or uuid.uuid4().hex
-    new_shortcodes: list[str] = []
-    already_saved = 0
-    with connection:
-        for reel in urls.values():
-            cursor = connection.execute(
-                "INSERT OR IGNORE INTO reels(shortcode, url, source, import_batch) "
-                "VALUES (?, ?, 'import', ?)",
-                (reel.shortcode, reel.canonical, batch_id),
-            )
-            if cursor.rowcount == 0:
-                already_saved += 1
-                continue
-            connection.execute(
-                "INSERT INTO jobs(reel_id, priority) VALUES (?, 0)",
-                (cursor.lastrowid,),
-            )
-            new_shortcodes.append(reel.shortcode)
-    return _result(
-        found,
-        len(new_shortcodes),
-        already_saved,
-        new_shortcodes,
-        f"Import complete: found {found}, new {len(new_shortcodes)}, "
-        f"already saved {already_saved}.",
-        batch_id,
-    )
+    return import_reels(reels, connection, batch_id=batch_id)

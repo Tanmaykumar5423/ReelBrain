@@ -125,6 +125,8 @@ def test_shortcode_from_url_handles_reels_posts_and_ignores_profiles() -> None:
     assert shortcode_from_url("https://www.instagram.com/reel/ABC_1-2/") == "ABC_1-2"
     assert shortcode_from_url("https://instagram.com/p/POST9/?igsh=x") == "POST9"
     assert shortcode_from_url("https://www.instagram.com/creator/") is None
+    assert shortcode_from_url("https://www.facebook.com/reel/636216875539019/") is None
+    assert shortcode_from_url("https://fb.watch/shareCode/") is None
 
 
 def test_build_gallerydl_command_modes_and_cookie_precedence(tmp_path: Path) -> None:
@@ -941,3 +943,60 @@ def test_extract_media_rejects_invalid_backend(tmp_path: Path) -> None:
 
     assert "unsupported download backend" in str(raised.value)
     assert not (tmp_path / "29").exists()
+
+
+def test_extract_media_facebook_failure_skips_instaloader_fallback(
+    tmp_path: Path,
+) -> None:
+    calls = []
+
+    def runner(**kwargs):
+        args = kwargs["args"]
+        calls.append(args)
+        return _completed(args, returncode=1, stderr="Sign in to confirm")
+
+    facebook_url = "https://www.facebook.com/reel/636216875539019/"
+    with pytest.raises(DownloadError) as raised:
+        extract_media(
+            facebook_url,
+            job_id=30,
+            temp_root=tmp_path,
+            runner=runner,
+            ocr_enabled=False,
+            instaloader_downloader=_fallback_must_not_run,
+        )
+
+    assert raised.value.reason == "blocked"
+    assert [call[0] for call in calls] == ["yt-dlp"]
+    assert calls[0][-1] == facebook_url
+    assert not (tmp_path / "30").exists()
+
+
+def test_extract_media_handles_facebook_reel_video(tmp_path: Path) -> None:
+    calls = []
+
+    def runner(**kwargs):
+        args = kwargs["args"]
+        calls.append(args)
+        if args[0] == "yt-dlp":
+            output = Path(args[args.index("-o") + 1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            (output.parent / "video.mp4").write_bytes(b"facebook-video")
+        elif args[0] == "ffmpeg":
+            _write_ffmpeg_outputs(args)
+        return _completed(args)
+
+    facebook_url = "https://www.facebook.com/reel/636216875539019/"
+    result = extract_media(
+        facebook_url,
+        job_id=31,
+        temp_root=tmp_path,
+        runner=runner,
+        ocr_enabled=False,
+        instaloader_downloader=_fallback_must_not_run,
+    )
+
+    assert result == MediaResult(True, True, 1)
+    assert [call[0] for call in calls] == ["yt-dlp", "ffmpeg", "ffmpeg"]
+    assert calls[0][-1] == facebook_url
+    assert not (tmp_path / "31").exists()

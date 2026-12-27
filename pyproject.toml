@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "reelbrain"
 version = "0.1.0"
-description = "A local-first searchable knowledge base for saved Instagram reels."
+description = "A local-first searchable knowledge base for saved Instagram and Facebook reels."
 requires-python = ">=3.11"
 dependencies = [
   "APScheduler==3.11.0",
@@ -39,6 +39,9 @@ local = [
 download = [
   "gallery-dl==1.32.23",
   "instaloader==4.16.1",
+]
+facebook = [
+  "selenium>=4.6",
 ]
 
 [project.scripts]

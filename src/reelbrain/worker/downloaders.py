@@ -38,11 +38,19 @@ def _default_runner(**kwargs: Any) -> subprocess.CompletedProcess[str]:
 def failure_reason(stderr: str) -> str:
     """Classify downloader stderr into a small typed reason."""
     text = stderr.lower()
+    if "unsupported url" in text:
+        return "unsupported_url"
     if "private" in text:
         return "private"
-    if "404" in text or "not found" in text:
+    if "404" in text or "not found" in text or "does not exist" in text:
         return "not_found"
-    if "sign in" in text or "bot" in text or "login" in text:
+    if (
+        "sign in" in text
+        or "log in" in text
+        or "login" in text
+        or "bot" in text
+        or "cookies" in text
+    ):
         return "blocked"
     return "failed"
 

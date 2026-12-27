@@ -9,7 +9,7 @@ Section numbers in this file are referenced from TASKS.md. Keep them stable.
 
 ## 1. Strategy
 
-ReelBrain depends on unreliable outside systems (Instagram via yt-dlp, free LLM APIs, Telegram). The test strategy therefore has three layers:
+ReelBrain depends on unreliable outside systems (Instagram and Facebook via yt-dlp/Selenium, free LLM APIs, Telegram). The test strategy therefore has three layers:
 
 | Layer | What it proves | How |
 |---|---|---|
@@ -21,7 +21,7 @@ Principles:
 
 1. Test behavior at module boundaries; keep external services behind small interfaces (`Extractor`, `Downloader`, `Transcriber`, `OCR`, `LLMProvider`, `Notifier`, `Clock`).
 2. Time is injected. No test depends on the real clock.
-3. No test calls the network, Instagram, or a paid or rate-limited API by default. Real-service checks are marked `@pytest.mark.live` and excluded from the normal run.
+3. No test calls the network, Instagram, Facebook, or a paid or rate-limited API by default. Real-service checks are marked `@pytest.mark.live` and excluded from the normal run.
 4. A wrong reminder is worse than a missing one, so deadline logic gets the strictest tests.
 5. AI quality is measured, not eyeballed. Prompt or model changes must not reduce eval scores.
 
@@ -96,6 +96,20 @@ tests/
 | 13 | `https://example.com/reel/ABC123/` | No match |
 | 14 | `https://www.instagram.com.evil.com/reel/ABC123/` | No match (domain must match exactly) |
 | 15 | Empty string, emoji only, 100 KB of text | No match, no exception, finishes quickly |
+| 16 | `https://www.facebook.com/reel/636216875539019/` | Shortcode `fb_636216875539019`; canonical `https://www.facebook.com/reel/636216875539019/` |
+| 17 | `https://m.facebook.com/reels/636216875539019/?ref=share` | Same shortcode; canonical uses `/reel/` and strips tracking |
+| 18 | `https://www.facebook.com/watch/?v=636216875539019&ref=share` | Shortcode `fb_636216875539019`; canonical `https://www.facebook.com/watch/?v=636216875539019` |
+| 19 | `https://www.facebook.com/video.php?v=636216875539019` | Same shortcode; canonical uses `/watch/?v=` |
+| 20 | `https://www.facebook.com/creator/videos/636216875539019/` | Same shortcode; canonical uses `/watch/?v=` |
+| 21 | `https://www.facebook.com/share/r/CODE1/` with mocked redirect to `/reel/636216875539019/` | Shortcode `fb_636216875539019` |
+| 22 | `https://www.facebook.com/share/v/CODE2/` with mocked redirect to `/watch/?v=636216875539019` | Canonical watch URL with shortcode `fb_636216875539019` |
+| 23 | `https://fb.watch/CODE3/` with mocked redirect to a Facebook Reel | Resolved to the Reel's `fb_<id>` shortcode |
+| 24 | `https://www.facebook.com/creator/` (profile) | No match |
+| 25 | `https://www.facebook.com.evil.com/reel/123456/` or `https://example.com/reel/123456/` | No match (spoofed/non-Facebook domain) |
+| 26 | `https://user:pass@www.facebook.com/reel/123456/` | Rejected (credentials in URL) |
+| 27 | Mixed text with an Instagram reel and a Facebook reel | Two results in text order; distinct shortcodes (`ABC123`, `fb_...`) |
+| 28 | Same Facebook video via `/reel/636216875539019/` and `/watch/?v=636216875539019` | One result (`fb_636216875539019`) |
+| 29 | `https://www.facebook.com/reel/not-a-number/` | No match (malformed ID) |
 
 Property tests (hypothesis): for any generated valid shortcode, every URL variant in the table normalizes to the same canonical URL; arbitrary text never raises.
 
@@ -276,6 +290,8 @@ Hybrid and filters (with `FakeEmbedder`):
 | 10 | Empty folder | Clear "nothing found" message |
 | 11 | 500 URLs | All enqueued in one transaction; completes in seconds |
 | 12 | Document upload over 20 MB (simulated) | Bot explains to use the CLI |
+| 13 | Export or URL list containing both Instagram and Facebook Reel URLs | Both imported and deduplicated by shortcode; Facebook canonical URL stored as `reel/<id>/` or `watch/?v=<id>` |
+| 14 | `import_reels` called with normalized reels (as used by `facebook-reels --import`) | New reels get `source='import'` and one priority-0 job each; duplicates are counted as already saved with no new job |
 
 ### 4.10 Bot handlers, callbacks, and auth
 
@@ -293,6 +309,9 @@ Hybrid and filters (with `FakeEmbedder`):
 | 10 | Status `done` | Reminders cancelled |
 | 11 | `/start r42` | Opens reel 42's card; unknown id gives a friendly message |
 | 12 | Opening a result | `new` becomes `seen`; `done` and `archived` stay unchanged |
+| 13 | Facebook Reel URL message | Reel stored with `fb_<id>` shortcode, canonical URL, `source='telegram'`, and one priority-10 job before the ack |
+| 14 | Mixed Instagram + Facebook URL message with duplicate Facebook variants (`/reel/` and `/watch/`) | Each distinct reel saved once; one job per new reel; ack reports the saved count |
+| 15 | Unresolved Facebook share link or unsupported URL text | Nothing written; falls through to search/no-results handling |
 
 ### 4.11 Worker and pipeline
 
@@ -311,6 +330,8 @@ Hybrid and filters (with `FakeEmbedder`):
 | 11 | Import jobs vs live job | Live job runs first; worker pauses `import_min_interval_s` after import jobs only |
 | 12 | Worker killed during a job (simulate by exiting mid-run) | After the stale threshold the job is requeued and completes |
 | 13 | Manual category set before enrichment finishes | Enrichment does not overwrite the category |
+| 14 | Facebook media download fails with `instaloader_fallback=true` | Instaloader fallback is skipped (Instagram-only); the original typed download failure propagates; failure reason is `unsupported_url`, `private`, `not_found`, or `blocked` for matching stderr |
+| 15 | Downloader stderr mentions "Unsupported URL", "does not exist", "log in", or "cookies" | `failure_reason` returns `unsupported_url`, `not_found`, or `blocked` respectively |
 
 ### 4.12 Optional LightRAG companion (`lightrag/`, scripts)
 
@@ -343,6 +364,22 @@ All offline with fake subprocess runners, fake instaloader module/session, and t
 | 11 | `make_media_step`, runtime, and OCR smoke wiring | Downloader settings and cookies flow into `extract_media` without breaking minimal fake configs |
 | 12 | gallery-dl CLI command construction | Single URL, `--input-file`, and `--profile` (normalized username + `-o include=posts,reels,highlights`) build exact args; `--cookies` always beats `--cookies-from-browser`; destination, archive, sleep-request, and input-file are passed; default values come from config |
 | 13 | gallery-dl CLI validation and failures | Zero or multiple modes, missing input/cookies file, bad username, bad sleep range return code 2 with clear messages and no secret contents; non-zero runner exit or missing executable returns non-zero with friendly error |
+
+### 4.14 Facebook profile/page collector and CLI (`facebook_sync.py`, `facebook_cli.py`)
+
+All offline with fake Selenium drivers, fake driver factories, fake runners, and temporary directories; no Chrome launch, no Facebook login, and no network calls. `tests/unit/test_facebook_sync.py` and `tests/unit/test_facebook_cli.py` cover:
+
+| Area | Expected |
+|---|---|
+| Channel URL normalization | Bare `www.facebook.com/creator` (with or without scheme/trailing slash) becomes `.../creator/reels`; `m.facebook.com/creator` keeps its host; `/reels` and `sk=reels_tab` URLs are preserved; `profile.php?id=...` and `people/...` keep their query and gain `sk=reels_tab`; invalid hosts, non-http(s) schemes, credentials, and empty URLs raise `ValueError` |
+| Shell-truncated warning | A `profile.php?id=...` URL with only the `id` query key triggers `looks_shell_truncated` and a stderr warning in the CLI; it still gets the Reels tab added |
+| Link extraction | Only Facebook `/reel/` hrefs normalize and deduplicate by `fb_<id>`; Instagram links, non-Reel links, malformed links, and duplicates are ignored; discovery order is preserved; `limit` caps the result |
+| Scrolling | `scrape_reel_urls` opens the normalized channel, waits, calls `wait_for_ready` when supplied, scrolls to the page bottom, stops at `limit`, stops on a stable scroll position, and returns deduplicated canonical reels |
+| Selenium driver creation | Missing `selenium` raises `FacebookSyncError("unavailable")`; creates the profile directory and fails with `FacebookSyncError("profile")`/`FacebookSyncError("browser")` on errors; passes `--user-data-dir=<profile>` to Chrome options |
+| CLI modes | Default prints canonical URLs; `--csv` writes one URL per row, creates parent directories, and suppresses stdout URL printing; `--import` calls `import_reels` with the collected reels and queues jobs; `--limit`, `--profile-dir`, `--scroll-pause`, `--max-scrolls`, and `--config` are forwarded or override defaults |
+| CLI errors and exit codes | Invalid URL/arguments/config return `2`; missing Selenium, browser/profile failure, scrape failure, no reels found, CSV write failure, and DB/import failure return `1` with a clear message; Ctrl+C returns `130`; driver `quit()` is called in `finally` |
+| Config/profile defaults | Without `--profile-dir`, the persistent Chrome profile is `<data_dir>/facebook-chrome-profile` from the loaded config; config errors never touch the driver |
+| Doctor | Optional `selenium` check reports `PASS` when installed and optional `WARN` when missing (never `FAIL`) |
 
 ## 5. Integration tests
 
@@ -483,6 +520,8 @@ Compare three modes on the same queries: keyword only, vector only, hybrid. Hybr
 | F-14 | Private or deleted reel | Fake extractor error | Partial card; retries limited; final failure message sent once |
 | F-15 | Database locked by an external tool | Hold a write lock for 10 s | Operations wait up to `busy_timeout`, then retry once, then log |
 | F-16 | Restart storm (launcher restarts child repeatedly) | Crash a child on start | Launcher backs off; no tight loop |
+| F-17 | Facebook Reel media download fails with instaloader fallback enabled | Fake yt-dlp failure for a Facebook URL | Fallback is skipped; typed reason recorded; reel remains `partial` and retries |
+| F-18 | `facebook-reels` runs without Selenium or without a logged-in Chrome profile | Uninstall Selenium or use a fresh profile | Missing Selenium returns exit `1` with the install hint; missing login/empty discovery returns exit `1` with a login/retry hint; nothing is queued unless URLs are found |
 
 ## 9. Performance checks
 
@@ -508,8 +547,9 @@ Compare three modes on the same queries: keyword only, vector only, hybrid. Hybr
 | SEC-6 | Log files after a full run with debug logging | No bot token or API key present |
 | SEC-7 | Repository scan | `.env`, `data/`, and `evals/private/` are gitignored; no secrets in history |
 | SEC-8 | Import file with path traversal in a zip (`../../x`) | Rejected or safely extracted inside the temp directory only |
-| SEC-9 | Share-link resolution to a non-Instagram host | Rejected; only Instagram domains accepted after redirects |
+| SEC-9 | Share-link resolution to a non-Instagram/Facebook host | Rejected; only Instagram/Facebook domains accepted after redirects, and unresolved share links do not create rows |
 | SEC-10 | Temp media after a run | None left on disk |
+| SEC-11 | `facebook-reels` profile and cookies | Persistent Chrome profile defaults under gitignored `data/`; no Facebook credentials are requested or printed; cookies/Chrome profile are never committed |
 
 ## 11. Manual acceptance checklist (UAT)
 
@@ -580,7 +620,7 @@ python scripts/run_eval.py --mode search
 ruff check . && ruff format --check .
 ```
 
-`[tool.ruff] extend-exclude` skips the gitignored `.lightrag/` and `.lightrag-venv/` directories. Optional LightRAG behavior is exercised only by offline unit tests by default; live server/sync runs (`scripts/lightrag_server.py`, `scripts/lightrag_sync.py`) consume provider quota and are never part of the default gate.
+`[tool.ruff] extend-exclude` skips the gitignored `.lightrag/` and `.lightrag-venv/` directories. Optional LightRAG behavior is exercised only by offline unit tests by default; live server/sync runs (`scripts/lightrag_server.py`, `scripts/lightrag_sync.py`) consume provider quota and are never part of the default gate. Optional Selenium Facebook collection is likewise covered offline with fake drivers; `selenium` is not required for the default test suite or core runtime. The 2026-12-27 gate for the Facebook pass was `python -m pytest -q` — 390 passed, `ruff check src tests scripts` clean, and `ruff format --check src tests scripts` — 126 files already formatted.
 
 Coverage targets: 90% or higher for `urls`, `db`, `llm/router`, `llm/postprocess`, `scheduling`, `search`, `importer`; 80% or higher overall. Coverage is a floor for these logic modules, not a goal for the rest.
 
@@ -591,7 +631,7 @@ CI is optional for a solo project. If used, GitHub Actions can run the unit and 
 - Fixtures are synthetic or recorded by you. Do not commit real reel captions, transcripts, or media from other creators.
 - The private golden set and search queries stay in gitignored paths.
 - Fixture audio and images stay small (each under 100 KB).
-- Fake Instagram exports are generated by a helper in `conftest.py` so the real schema is never copied into the repo.
+- Fake Instagram and Facebook exports/URLs are synthetic (helpers in `conftest.py` and temp fixtures) so no real export schema, cookie, Chrome profile, or private data is copied into the repo.
 
 ## 14. Milestone exit criteria and bug triage
 
@@ -602,7 +642,7 @@ CI is optional for a solo project. If used, GitHub Actions can run the unit and 
 | M2 | Hybrid search tests green; Recall@5 at least 80% on the search eval; UAT B-1 to B-5 pass |
 | M3 | All reminder tests (4.6) and digest tests (4.8) green; I-3 and I-9 green; UAT C-1 to C-8 pass; false-deadline rate under 5% |
 | M4 | Importer tests (4.9) green; I-4 green; UAT D-1 to D-5 pass |
-| M5 | Failure injection F-1 to F-16 reviewed; security SEC-1 to SEC-10 pass; performance P-1 to P-7 recorded; UAT D-6 to D-10 pass; golden-set targets met |
+| M5 | Failure injection F-1 to F-18 reviewed; security SEC-1 to SEC-11 pass; performance P-1 to P-7 recorded; UAT D-6 to D-10 pass; golden-set targets met |
 
 Bug priority:
 

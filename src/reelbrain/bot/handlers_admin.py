@@ -25,8 +25,9 @@ async def handle_import(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     del context
     if update.message is not None:
         await update.message.reply_text(
-            "Send a JSON, HTML, or ZIP Instagram export as a document, "
-            "or run `python -m reelbrain import <path>` in the CLI."
+            "Send a JSON, HTML, or ZIP export containing Instagram or Facebook "
+            "reel URLs as a document, or run `python -m reelbrain import <path>` "
+            "in the CLI."
         )
 
 
@@ -182,7 +183,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if (document.file_size or 0) > MAX_DOCUMENT_BYTES:
         await message.reply_text("This file is over 20 MB. Please use the CLI import.")
         return
-    file_name = Path(document.file_name or "instagram-export.json").name
+    file_name = Path(document.file_name or "reelbrain-export.json").name
     directory = Path(context.bot_data.get("import_dir", tempfile.gettempdir()))
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"reelbrain-import-{uuid.uuid4().hex}-{file_name}"

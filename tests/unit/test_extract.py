@@ -69,6 +69,7 @@ def test_fetch_metadata_uses_channel_and_empty_defaults() -> None:
         ("Private video", "private"),
         ("HTTP Error 404: Not Found", "not_found"),
         ("Sign in to confirm you are not a bot", "blocked"),
+        ("Unsupported URL: https://www.facebook.com/creator/reels", "unsupported_url"),
     ],
 )
 def test_fetch_metadata_classifies_ytdlp_failures(stderr: str, reason: str) -> None:
@@ -81,6 +82,41 @@ def test_fetch_metadata_classifies_ytdlp_failures(stderr: str, reason: str) -> N
         fetch_metadata("https://www.instagram.com/reel/ABC/", runner=runner)
 
     assert raised.value.reason == reason
+
+
+def test_fetch_metadata_parses_facebook_reel_fields() -> None:
+    calls: list[dict] = []
+
+    def runner(**kwargs):
+        calls.append(kwargs)
+        return _completed(
+            {
+                "description": "facebook caption",
+                "uploader": "Facebook Creator",
+                "upload_date": "20250717",
+                "duration": 60.84,
+            }
+        )
+
+    url = "https://www.facebook.com/reel/636216875539019/"
+    result = fetch_metadata(
+        url,
+        timeout_s=30,
+        cookies_from_browser="chrome",
+        cookies_file="cookies.txt",
+        runner=runner,
+    )
+
+    assert result == Metadata(
+        caption="facebook caption",
+        author="Facebook Creator",
+        upload_date="2025-07-17",
+        duration_s=60.84,
+    )
+    args = calls[0]["args"]
+    assert args[-1] == url
+    assert args[args.index("--cookies") + 1] == "cookies.txt"
+    assert args[args.index("--cookies-from-browser") + 1] == "chrome"
 
 
 def test_fetch_metadata_classifies_timeout_and_bad_json() -> None:

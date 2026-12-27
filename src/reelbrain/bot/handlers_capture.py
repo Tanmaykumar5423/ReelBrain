@@ -1,4 +1,4 @@
-"""Telegram handlers for capturing Instagram URLs."""
+"""Telegram handlers for capturing Instagram and Facebook reel URLs."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ async def capture_message(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    """Save all Instagram URLs in a message before acknowledging the user."""
+    """Save all supported Instagram and Facebook URLs before acknowledging."""
     message = update.message
     if message is None or not message.text:
         return

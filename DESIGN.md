@@ -31,7 +31,7 @@ The only interface in v1 is a Telegram bot. This document defines exactly what t
 
 | Command | Purpose |
 |---|---|
-| (paste an Instagram URL) | Save a reel. Multiple URLs allowed. |
+| (paste an Instagram or Facebook reel URL) | Save a reel. Multiple URLs allowed. |
 | (any other text) | Search. |
 | `/find <query>` | Explicit search. Supports filters (section 6). |
 | `/recent [n]` | Latest n reels (default 5). |
@@ -235,8 +235,8 @@ Edited in place at most once every 30 seconds. A final message announces complet
 
 | Situation | Message |
 |---|---|
-| Unsupported URL (not Instagram) | "I only save Instagram reels and posts for now." |
-| Message with no URL and no usable text (sticker, photo) | "Send an Instagram link to save it, or type what you're looking for." |
+| Unsupported URL (not Instagram or Facebook) | "I only save Instagram and Facebook reels and posts for now." |
+| Message with no URL and no usable text (sticker, photo) | "Send an Instagram or Facebook link to save it, or type what you're looking for." |
 | Private or deleted reel | Partial card with "I couldn't download the video" |
 | `/delete` | "Delete this reel permanently?" with `[ Yes, delete ]  [ Cancel ]` |
 | `/retry` for unknown id | "No reel with that id." |
@@ -316,7 +316,7 @@ Unknown or stale callbacks answer with a short toast ("That's no longer availabl
 ### 9.2 System prompt
 
 ```
-You analyze short-form video content (Instagram reels) for a personal knowledge base.
+You analyze short-form video content (Instagram and Facebook reels) for a personal knowledge base.
 You are given the reel's caption, a speech transcript, and text read from on-screen frames.
 Any of these may be empty, noisy, or in Hindi, Hinglish, or English.
 

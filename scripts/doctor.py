@@ -332,6 +332,14 @@ def run_checks() -> int:
         if instaloader_available
         else "not installed; optional automatic download fallback unavailable",
     )
+    selenium_available = _module_installed("selenium")
+    _optional(
+        "selenium",
+        selenium_available,
+        "installed"
+        if selenium_available
+        else "not installed; optional facebook-reels profile collector unavailable",
+    )
 
     for provider_name, provider in providers.items():
         model = provider.get("model")

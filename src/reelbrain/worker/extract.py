@@ -19,6 +19,7 @@ from reelbrain.worker.downloaders import (
     download_with_instaloader,
     download_with_ytdlp,
     failure_reason,
+    shortcode_from_url,
 )
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -236,7 +237,7 @@ def extract_media(
                     gallerydl_sleep_request_s=gallerydl_sleep_request_s,
                 )
             except DownloadError:
-                if not instaloader_fallback:
+                if not instaloader_fallback or shortcode_from_url(url) is None:
                     raise
                 video = _run_instaloader_fallback(
                     url,

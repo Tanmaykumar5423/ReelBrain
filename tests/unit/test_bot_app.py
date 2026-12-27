@@ -76,4 +76,4 @@ def test_help_lists_every_registered_user_command() -> None:
         "/help",
     ):
         assert command in replies[0]
-    assert "Send an Instagram reel link" in replies[0]
+    assert "Send an Instagram or Facebook reel link" in replies[0]

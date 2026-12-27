@@ -67,7 +67,8 @@ async def start_command(
                     )
                     return
         await update.message.reply_text(
-            "ReelBrain is running. Send me an Instagram reel link to save it."
+            "ReelBrain is running. Send me an Instagram or Facebook reel link "
+            "to save it."
         )
 
 
@@ -94,7 +95,8 @@ async def help_command(
             "/export - send a database backup\n"
             "/stats - saved reels by category\n"
             "/help - show this help\n\n"
-            "Send an Instagram reel link to save it, or any other text to search."
+            "Send an Instagram or Facebook reel link to save it, or any other "
+            "text to search."
         )
 
 
