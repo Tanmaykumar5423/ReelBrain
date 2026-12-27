@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -127,6 +128,93 @@ def test_media_extraction_transcribes_audio_before_cleanup(tmp_path: Path) -> No
     assert not (tmp_path / "11").exists()
 
 
+def test_media_extraction_persists_video_and_transcript_artifacts(
+    tmp_path: Path,
+) -> None:
+    def runner(**kwargs):
+        args = kwargs["args"]
+        if args[0] == "yt-dlp":
+            output = Path(args[args.index("-o") + 1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            (output.parent / "video.mp4").write_bytes(b"video")
+        elif args[0] == "ffmpeg" and args[-1].endswith("audio.wav"):
+            Path(args[-1]).write_bytes(b"wav")
+        elif args[0] == "ffmpeg" and args[-1].endswith("%03d.jpg"):
+            output = Path(args[-1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            (output.parent / "001.jpg").write_bytes(b"frame")
+        return subprocess.CompletedProcess(
+            args=args, returncode=0, stdout="", stderr=""
+        )
+
+    downloads = tmp_path / "data" / "downloads"
+    transcripts = tmp_path / "data" / "transcripts"
+    result = extract_media(
+        "https://www.facebook.com/reel/123/",
+        job_id=16,
+        temp_root=tmp_path / "tmp",
+        runner=runner,
+        transcriber=lambda _path: SimpleNamespace(
+            text="Hello world", language="en", provider="groq"
+        ),
+        downloads_dir=downloads,
+        transcripts_dir=transcripts,
+        artifact_name="fb_123",
+        ocr_enabled=False,
+    )
+
+    assert result.has_video is True
+    assert (downloads / "fb_123.mp4").read_bytes() == b"video"
+    assert (transcripts / "fb_123.txt").read_text(encoding="utf-8") == "Hello world\n"
+    metadata = json.loads((transcripts / "fb_123.json").read_text(encoding="utf-8"))
+    assert metadata["shortcode"] == "fb_123"
+    assert metadata["source_url"] == "https://www.facebook.com/reel/123/"
+    assert metadata["video_file"] == str(downloads / "fb_123.mp4")
+    assert metadata["transcript_file"] == str(transcripts / "fb_123.txt")
+    assert metadata["language"] == "en"
+    assert metadata["provider"] == "groq"
+    assert metadata["characters"] == 11
+    assert metadata["words"] == 2
+    assert not (tmp_path / "tmp" / "16").exists()
+
+
+def test_media_extraction_sanitizes_artifact_name(tmp_path: Path) -> None:
+    def runner(**kwargs):
+        args = kwargs["args"]
+        if args[0] == "yt-dlp":
+            output = Path(args[args.index("-o") + 1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            (output.parent / "video.mp4").write_bytes(b"video")
+        elif args[0] == "ffmpeg" and args[-1].endswith("audio.wav"):
+            Path(args[-1]).write_bytes(b"wav")
+        elif args[0] == "ffmpeg" and args[-1].endswith("%03d.jpg"):
+            output = Path(args[-1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            (output.parent / "001.jpg").write_bytes(b"frame")
+        return subprocess.CompletedProcess(
+            args=args, returncode=0, stdout="", stderr=""
+        )
+
+    downloads = tmp_path / "downloads"
+    transcripts = tmp_path / "transcripts"
+    extract_media(
+        "https://www.instagram.com/reel/SAFE/",
+        job_id=17,
+        temp_root=tmp_path / "tmp",
+        runner=runner,
+        transcriber=lambda _path: SimpleNamespace(text="safe", language="en"),
+        downloads_dir=downloads,
+        transcripts_dir=transcripts,
+        artifact_name="../evil name",
+        ocr_enabled=False,
+    )
+
+    assert (downloads / "evil_name.mp4").is_file()
+    assert (transcripts / "evil_name.txt").is_file()
+    assert (transcripts / "evil_name.json").is_file()
+    assert not (tmp_path / "evil_name.mp4").exists()
+
+
 def test_media_extraction_cleans_temp_dir_after_failure(tmp_path: Path) -> None:
     def runner(**kwargs):
         raise subprocess.CalledProcessError(1, kwargs["args"], stderr="failed")
@@ -220,6 +308,7 @@ def test_media_step_passes_ocr_config_to_extractor(monkeypatch, tmp_path: Path) 
 
     monkeypatch.setattr("reelbrain.worker.pipeline.extract_media", fake_extract_media)
     settings = SimpleNamespace(
+        app=SimpleNamespace(data_dir=tmp_path / "data"),
         pipeline=SimpleNamespace(
             keyframe_interval_s=2,
             ytdlp_timeout_s=90,
@@ -231,11 +320,17 @@ def test_media_step_passes_ocr_config_to_extractor(monkeypatch, tmp_path: Path) 
             download_backend="gallery-dl",
             instaloader_fallback=False,
             gallerydl_sleep_request_s="5.0-8.0",
-        )
+        ),
     )
     process = make_media_step(settings, tmp_path)
 
-    process({"id": 12, "url": "https://www.instagram.com/reel/CONFIG/"})
+    process(
+        {
+            "id": 12,
+            "shortcode": "CONFIG",
+            "url": "https://www.instagram.com/reel/CONFIG/",
+        }
+    )
 
     assert observed["url"] == "https://www.instagram.com/reel/CONFIG/"
     assert observed["job_id"] == 12
@@ -247,6 +342,9 @@ def test_media_step_passes_ocr_config_to_extractor(monkeypatch, tmp_path: Path) 
     assert observed["download_backend"] == "gallery-dl"
     assert observed["instaloader_fallback"] is False
     assert observed["gallerydl_sleep_request_s"] == "5.0-8.0"
+    assert observed["downloads_dir"] == tmp_path / "data" / "downloads"
+    assert observed["transcripts_dir"] == tmp_path / "data" / "transcripts"
+    assert observed["artifact_name"] == "CONFIG"
 
 
 def test_media_step_defaults_new_download_settings_for_minimal_config(
@@ -260,6 +358,7 @@ def test_media_step_defaults_new_download_settings_for_minimal_config(
 
     monkeypatch.setattr("reelbrain.worker.pipeline.extract_media", fake_extract_media)
     settings = SimpleNamespace(
+        app=SimpleNamespace(data_dir=tmp_path / "data"),
         pipeline=SimpleNamespace(
             keyframe_interval_s=2,
             ytdlp_timeout_s=90,
@@ -268,7 +367,7 @@ def test_media_step_defaults_new_download_settings_for_minimal_config(
             ocr_confidence_threshold=0.6,
             cookies_from_browser=None,
             cookies_file=None,
-        )
+        ),
     )
 
     make_media_step(settings, tmp_path)(
@@ -279,6 +378,9 @@ def test_media_step_defaults_new_download_settings_for_minimal_config(
     assert observed["instaloader_fallback"] is True
     assert observed["gallerydl_sleep_request_s"] == "5.0-8.0"
     assert observed["instaloader_downloader"] is None
+    assert observed["downloads_dir"] == tmp_path / "data" / "downloads"
+    assert observed["transcripts_dir"] == tmp_path / "data" / "transcripts"
+    assert observed["artifact_name"] == "13"
 
 
 def test_image_only_post_skips_audio_and_frames(tmp_path: Path) -> None:

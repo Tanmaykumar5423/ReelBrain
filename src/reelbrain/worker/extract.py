@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +69,77 @@ def _upload_date(value: object) -> str | None:
         return datetime.strptime(text, "%Y%m%d").date().isoformat()
     except ValueError:
         return None
+
+
+_ARTIFACT_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _artifact_stem(artifact_name: str | None, fallback: object) -> str:
+    raw = str(artifact_name if artifact_name is not None else fallback).strip()
+    stem = _ARTIFACT_UNSAFE_RE.sub("_", raw).strip("._")
+    return stem or _ARTIFACT_UNSAFE_RE.sub("_", str(fallback)).strip("._") or "reel"
+
+
+def _atomic_copy(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        shutil.copyfile(source, temporary)
+        os.replace(temporary, target)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_text(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        temporary.write_text(content, encoding="utf-8")
+        os.replace(temporary, target)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _persist_video(video: Path, downloads_dir: Path | str, stem: str) -> Path:
+    suffix = video.suffix.lower() or ".mp4"
+    target = Path(downloads_dir) / f"{stem}{suffix}"
+    if video.resolve() == target.resolve():
+        return target
+    _atomic_copy(video, target)
+    return target
+
+
+def _persist_transcript(
+    transcript: str,
+    *,
+    transcripts_dir: Path | str,
+    stem: str,
+    source_url: str,
+    source_language: str | None,
+    provider: str | None,
+    video_path: Path | None,
+) -> Path:
+    body = transcript.strip()
+    target = Path(transcripts_dir) / f"{stem}.txt"
+    metadata_path = Path(transcripts_dir) / f"{stem}.json"
+    _atomic_write_text(target, f"{body}\n")
+    metadata = {
+        "shortcode": stem,
+        "source_url": source_url,
+        "video_file": str(video_path) if video_path is not None else None,
+        "transcript_file": str(target),
+        "language": source_language,
+        "provider": provider,
+        "characters": len(body),
+        "words": len(body.split()),
+        "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    }
+    _atomic_write_text(
+        metadata_path, json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
+    )
+    return target
 
 
 def fetch_metadata(
@@ -209,8 +282,11 @@ def extract_media(
     instaloader_fallback: bool = True,
     gallerydl_sleep_request_s: str = DEFAULT_SLEEP_REQUEST_S,
     instaloader_downloader: Callable[..., Path | str] | None = None,
+    downloads_dir: Path | str | None = None,
+    transcripts_dir: Path | str | None = None,
+    artifact_name: str | None = None,
 ) -> MediaResult:
-    """Download temporary media, expose artifacts, and always remove the job dir."""
+    """Download temp media and optionally persist the video and transcript."""
     if local_video is None and download_backend not in {"yt-dlp", "gallery-dl"}:
         raise DownloadError(
             "invalid_config", f"unsupported download backend: {download_backend}"
@@ -218,6 +294,8 @@ def extract_media(
     job_dir = Path(temp_root) / str(job_id)
     frames_dir = job_dir / "frames"
     execute = runner or _default_runner
+    stem = _artifact_stem(artifact_name, job_id)
+    persisted_video: Path | None = None
     try:
         job_dir.mkdir(parents=True, exist_ok=True)
         if local_video is not None:
@@ -248,6 +326,8 @@ def extract_media(
                 )
         if video is None:
             return MediaResult(False, False, 0)
+        if downloads_dir is not None:
+            persisted_video = _persist_video(video, downloads_dir, stem)
         audio = job_dir / "audio.wav"
         execute(
             args=[
@@ -305,15 +385,27 @@ def extract_media(
                 logging.getLogger(__name__).exception("OCR failed for media frames")
         transcript = ""
         source_language = None
+        transcription_provider = None
         if transcriber is not None and audio.exists():
             try:
                 transcription = transcriber(audio)
                 transcript = str(getattr(transcription, "text", transcription) or "")
                 source_language = getattr(transcription, "language", None)
+                transcription_provider = getattr(transcription, "provider", None)
             except Exception:
                 logging.getLogger(__name__).exception(
                     "Transcription failed for extracted audio"
                 )
+        if transcripts_dir is not None and transcript.strip():
+            _persist_transcript(
+                transcript,
+                transcripts_dir=transcripts_dir,
+                stem=stem,
+                source_url=url,
+                source_language=source_language,
+                provider=transcription_provider,
+                video_path=persisted_video,
+            )
         if consumer is not None:
             consumer(audio, frames)
         return MediaResult(

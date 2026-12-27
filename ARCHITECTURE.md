@@ -138,7 +138,7 @@ reelbrain/
 │   └── lightrag_sync.py        # incremental SQLite -> LightRAG sync CLI
 ├── tests/                      # see TESTING.md
 ├── evals/                      # golden sets (private data is gitignored)
-└── data/                       # reelbrain.db, backups/, tmp/, downloads/ (gitignored)
+└── data/                       # reelbrain.db, backups/, tmp/, downloads/, transcripts/ (gitignored)
 
 # Optional LightRAG runtime (gitignored, not part of the repository layout):
 # .lightrag-venv/  isolated Python venv for lightrag-hku[api]==1.5.8
@@ -867,7 +867,7 @@ Every exception in the worker is logged with the job and reel ID.
 - Telegram messages are HTML-escaped; no raw reel text reaches the parser.
 - Reel text is data, not instructions. The LLM has no tools; its output is schema-validated and clamped by post-processing.
 - Temp media deleted in `finally`; `data/tmp` is cleared on worker start.
-- Instagram cookies and Facebook sessions, if used, are read at runtime from a local Netscape `cookies.txt` (preferred) or the user's browser (`--cookies-from-browser`) and are never stored, logged, or committed by the app. The optional `facebook-reels` collector keeps its Chrome login in a local profile directory under gitignored `data/` by default (`<data_dir>/facebook-chrome-profile`); ReelBrain never asks for Facebook credentials, and the profile must not be committed or shared. Optional gallery-dl/instaloader downloads keep only the files the user explicitly asks for via the CLI under `data/downloads/`; the worker still deletes all temporary media.
+- Instagram cookies and Facebook sessions, if used, are read at runtime from a local Netscape `cookies.txt` (preferred) or the user's browser (`--cookies-from-browser`) and are never stored, logged, or committed by the app. The optional `facebook-reels` collector keeps its Chrome login in a local profile directory under gitignored `data/` by default (`<data_dir>/facebook-chrome-profile`); ReelBrain never asks for Facebook credentials, and the profile must not be committed or shared. Optional gallery-dl/instaloader downloads keep only the files the user explicitly asks for via the CLI under `data/downloads/`; the worker always deletes its temporary job directories, while copying the final video to `<data_dir>/downloads/<shortcode>.<ext>` and any transcript to `<data_dir>/transcripts/<shortcode>.{txt,json}` under gitignored `data/`.
 - Free LLM tiers may log or use prompts according to their own terms; `llm.local_only` avoids this entirely.
 
 ## 14. Deployment and operations

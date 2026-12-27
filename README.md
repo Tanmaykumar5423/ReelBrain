@@ -101,7 +101,7 @@ python -m reelbrain run
 
 This starts the Telegram bot and the single-threaded worker under a supervisor. The supervisor restarts a crashed child with backoff. Use Ctrl+C to stop both processes. Keep the terminal open while using ReelBrain.
 
-The bot is restricted to `ALLOWED_TELEGRAM_USER_ID`. Send it an Instagram or Facebook reel link to save it. The worker downloads media to a temporary per-job folder and removes it when extraction finishes. Your database, logs, and backups stay under `data/`.
+The bot is restricted to `ALLOWED_TELEGRAM_USER_ID`. Send it an Instagram or Facebook reel link to save it. The worker downloads media to a temporary per-job folder, then removes that folder after extraction. The final video is kept at `data/downloads/<shortcode>.<ext>` and the transcript at `data/transcripts/<shortcode>.txt` plus a `.json` metadata sidecar. Your database, logs, backups, and notes stay under `data/`.
 
 ## Commands
 
@@ -133,7 +133,7 @@ The command also accepts a ZIP export. You can upload a small export file to the
 
 Install the optional tools with `python -m pip install -e ".[download]"`; they are not required for core ReelBrain and are never needed by the default test suite.
 
-- **Worker backends.** `pipeline.download_backend` is `yt-dlp` by default or `gallery-dl`. When the primary backend fails (non-zero exit, timeout, missing executable, or invalid output) and `pipeline.instaloader_fallback` is `true`, the worker retries with `instaloader`: it resolves the shortcode, streams `post.video_url` to `<job_dir>/<shortcode>.mp4`, applies local cookies when configured, and removes the temporary job folder afterwards. If the primary backend succeeds but downloads no video (an image-only post), the fallback does not run. If both attempts fail, the reel remains `partial` and retries as usual. Cookies are never logged.
+- **Worker backends.** `pipeline.download_backend` is `yt-dlp` by default or `gallery-dl`. When the primary backend fails (non-zero exit, timeout, missing executable, or invalid output) and `pipeline.instaloader_fallback` is `true`, the worker retries with `instaloader`: it resolves the shortcode, streams `post.video_url` to `<job_dir>/<shortcode>.mp4`, applies local cookies when configured, and removes the temporary job folder afterwards. The final video is persisted at `<data_dir>/downloads/<shortcode>.<ext>` and any transcript at `<data_dir>/transcripts/<shortcode>.txt` with a `.json` metadata sidecar. If the primary backend succeeds but downloads no video (an image-only post), the fallback does not run. If both attempts fail, the reel remains `partial` and retries as usual. Cookies are never logged.
 - **gallery-dl companion CLI.** Download one Reel, a batch list, or a whole profile without running the bot:
 
   ```powershell

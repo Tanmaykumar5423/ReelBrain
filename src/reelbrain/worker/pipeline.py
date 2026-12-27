@@ -80,11 +80,24 @@ def make_media_step(
     ocr_extractor: Callable[..., str] | None = None,
     transcriber: Callable[[Path], Any] | None = None,
     instaloader_downloader: Callable[..., Any] | None = None,
+    downloads_dir: Path | str | None = None,
+    transcripts_dir: Path | str | None = None,
 ) -> Callable[[sqlite3.Row], MediaResult]:
-    """Build the configured temporary-media and OCR step."""
+    """Build the configured media extraction, OCR, and artifact persistence step."""
     pipeline_config = settings.pipeline
+    data_dir = Path(settings.app.data_dir)
+    download_root = (
+        Path(downloads_dir) if downloads_dir is not None else data_dir / "downloads"
+    )
+    transcript_root = (
+        Path(transcripts_dir)
+        if transcripts_dir is not None
+        else data_dir / "transcripts"
+    )
 
     def process(row: sqlite3.Row) -> MediaResult:
+        keys = row.keys() if hasattr(row, "keys") else ()
+        artifact_name = row["shortcode"] if "shortcode" in keys else str(row["id"])
         return extract_media(
             row["url"],
             job_id=row["id"],
@@ -107,6 +120,9 @@ def make_media_step(
                 DEFAULT_SLEEP_REQUEST_S,
             ),
             instaloader_downloader=instaloader_downloader,
+            downloads_dir=download_root,
+            transcripts_dir=transcript_root,
+            artifact_name=artifact_name,
         )
 
     return process
