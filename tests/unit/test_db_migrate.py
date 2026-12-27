@@ -39,7 +39,7 @@ def migrated_db() -> sqlite3.Connection:
 
 
 def test_fresh_migration_creates_schema_at_latest_version(migrated_db) -> None:
-    assert migrated_db.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert migrated_db.execute("PRAGMA user_version").fetchone()[0] == 4
     assert {
         "reels",
         "jobs",
@@ -68,7 +68,35 @@ def test_version_two_database_adds_provider_attempt_counters() -> None:
         row[1] for row in connection.execute("PRAGMA table_info(provider_usage)")
     }
     assert {"attempts", "rate_limits"} <= columns
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+
+
+def test_version_three_database_normalizes_language_metadata() -> None:
+    connection = sqlite3.connect(":memory:")
+    connection.execute(
+        "CREATE TABLE reels (id INTEGER PRIMARY KEY, source_language TEXT)"
+    )
+    connection.executemany(
+        "INSERT INTO reels(id, source_language) VALUES (?, ?)",
+        [
+            (1, "English"),
+            (2, "Hindi"),
+            (3, "en"),
+            (4, "hi_IN"),
+            (5, "Hinglish"),
+            (6, None),
+        ],
+    )
+    connection.execute("PRAGMA user_version = 3")
+
+    migrate(connection)
+
+    values = [
+        row[0]
+        for row in connection.execute("SELECT source_language FROM reels ORDER BY id")
+    ]
+    assert values == ["en", "hi", "en", "hi", "hi-latn", None]
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 def test_running_migrations_twice_is_noop(migrated_db) -> None:

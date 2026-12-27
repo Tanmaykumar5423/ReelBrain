@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import sqlite3
 
+from .hindi import expand_tokens
+
 TOKEN_RE = re.compile(r"[^\w\u0900-\u097f]+", re.UNICODE)
 
 
@@ -18,7 +20,7 @@ def tokenize(query: str) -> list[str]:
 
 
 def build_query(query: str) -> str:
-    tokens = tokenize(query)
+    tokens = expand_tokens(tokenize(query))
     if not tokens:
         return ""
     terms = []

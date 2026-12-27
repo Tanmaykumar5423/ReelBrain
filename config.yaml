@@ -9,6 +9,8 @@ categories:
   - {key: productivity, label: "Productivity", description: "Study methods, habits, tools, workflows, time management"}
   - {key: career, label: "Internships and placements", description: "Openings, deadlines, company updates, interview experiences, resume and referral tips, contests and hackathons with dates"}
   - {key: health, label: "Health and workout", description: "Exercise, nutrition, sleep, mental wellbeing"}
+  - {key: finance, label: "Finance and money", description: "Investing, personal finance, banking, tax, budgeting, markets, crypto and money-making advice"}
+  - {key: news, label: "News and current affairs", description: "Current events, politics, policy, world news, sports updates and announcements"}
   - {key: other, label: "Other", description: "Anything else that fits none of the above"}
 
 pipeline:
@@ -104,6 +106,7 @@ backup:
   enabled: true
   hour_local: 3
   keep: 7
+  media_keep: 7
 
 worker:
   poll_interval_s: 3
@@ -114,3 +117,14 @@ worker:
   import_priority: 0
   live_priority: 10
   import_min_interval_s: 20
+  heartbeat_interval_s: 60
+  heartbeat_alert_after_s: 300
+
+lightrag:
+  enabled: true
+  auto_sync: true
+  env_file: .lightrag/.env
+  state_file: .lightrag/sync_state.json
+  base_url: null
+  timeout_s: 300
+  poll_interval_s: 2

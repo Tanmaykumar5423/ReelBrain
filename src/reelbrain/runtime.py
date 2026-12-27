@@ -15,11 +15,13 @@ from reelbrain.bot.app import build_application
 from reelbrain.bot.schedule import register_scheduled_jobs
 from reelbrain.config import load_config
 from reelbrain.db.connection import connect
+from reelbrain.heartbeat import record_heartbeat
+from reelbrain.lightrag.service import service_from_settings
 from reelbrain.llm.providers import LLMProviderClient
 from reelbrain.llm.router import LLMRouter
 from reelbrain.logging_setup import setup_logging
 from reelbrain.notify import TelegramNotifier
-from reelbrain.scheduling.backup import backup_database
+from reelbrain.scheduling.backup import backup_database, backup_media
 from reelbrain.scheduling.reminders import ReminderScheduler
 from reelbrain.scheduling.timing import TimingFlow
 from reelbrain.search.embed import Embedder
@@ -45,39 +47,7 @@ def _settings():
     return settings
 
 
-def run_bot() -> None:
-    settings = _settings()
-    setup_logging(
-        settings.app.log_level, settings.app.data_dir / "logs" / "reelbrain.log"
-    )
-    connection = connect(settings.app.data_dir / "reelbrain.db")
-    try:
-        application = build_application(settings, connection=connection)
-        application.bot_data["db_path"] = settings.app.data_dir / "reelbrain.db"
-        application.bot_data["search"] = partial(
-            hybrid_search,
-            embedder=Embedder(model_name=settings.embeddings.model),
-            vector_backend=create_backend(connection),
-        )
-        register_scheduled_jobs(application, settings)
-        application.run_polling(close_loop=False, drop_pending_updates=False)
-    finally:
-        connection.close()
-
-
-def run_worker() -> None:
-    settings = _settings()
-    setup_logging(
-        settings.app.log_level, settings.app.data_dir / "logs" / "reelbrain.log"
-    )
-    connection = connect(settings.app.data_dir / "reelbrain.db")
-    temp_root = settings.app.data_dir / "tmp"
-    clear_temp_root(temp_root)
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    bot = Bot(settings.telegram_bot_token)
-    loop.run_until_complete(bot.initialize())
-    notifier = TelegramNotifier(bot)
+def _build_llm_router(connection, settings) -> LLMRouter:
     providers = []
     for name in settings.llm.order:
         cfg = settings.llm.providers.get(name)
@@ -106,7 +76,53 @@ def run_worker() -> None:
                 },
             )
         )
-    router = LLMRouter(connection, providers, local_only=settings.llm.local_only)
+    return LLMRouter(connection, providers, local_only=settings.llm.local_only)
+
+
+def run_bot() -> None:
+    settings = _settings()
+    setup_logging(
+        settings.app.log_level, settings.app.data_dir / "logs" / "reelbrain.log"
+    )
+    connection = connect(settings.app.data_dir / "reelbrain.db")
+    try:
+        application = build_application(settings, connection=connection)
+        application.bot_data["db_path"] = settings.app.data_dir / "reelbrain.db"
+        application.bot_data["data_dir"] = settings.app.data_dir
+        application.bot_data["heartbeat_alert_after_s"] = float(
+            getattr(getattr(settings, "worker", None), "heartbeat_alert_after_s", 300)
+        )
+        application.bot_data["search"] = partial(
+            hybrid_search,
+            embedder=Embedder(model_name=settings.embeddings.model),
+            vector_backend=create_backend(connection),
+        )
+        if hasattr(settings, "llm"):
+            application.bot_data["llm_router"] = _build_llm_router(connection, settings)
+        if getattr(getattr(settings, "lightrag", None), "enabled", False):
+            service = service_from_settings(settings)
+            if service is not None:
+                application.bot_data["lightrag_sync"] = service.run
+        register_scheduled_jobs(application, settings)
+        application.run_polling(close_loop=False, drop_pending_updates=False)
+    finally:
+        connection.close()
+
+
+def run_worker() -> None:
+    settings = _settings()
+    setup_logging(
+        settings.app.log_level, settings.app.data_dir / "logs" / "reelbrain.log"
+    )
+    connection = connect(settings.app.data_dir / "reelbrain.db")
+    temp_root = settings.app.data_dir / "tmp"
+    clear_temp_root(temp_root)
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    bot = Bot(settings.telegram_bot_token)
+    loop.run_until_complete(bot.initialize())
+    notifier = TelegramNotifier(bot)
+    router = _build_llm_router(connection, settings)
     categories = settings.categories
     enrich = make_enrichment_step(router, categories, run_async=loop.run_until_complete)
     embedder = Embedder(model_name=settings.embeddings.model)
@@ -142,6 +158,16 @@ def run_worker() -> None:
         )
 
     media = make_media_step(settings, temp_root, transcriber=transcribe)
+    lightrag_config = getattr(settings, "lightrag", None)
+    sync_service = None
+    if getattr(lightrag_config, "enabled", False) and getattr(
+        lightrag_config, "auto_sync", False
+    ):
+        sync_service = service_from_settings(settings)
+
+    def after_index(reel_id: int) -> None:
+        if sync_service is not None:
+            sync_service.run(reel_ids=[reel_id])
 
     def pipeline(job):
         def send_card(row):
@@ -175,6 +201,7 @@ def run_worker() -> None:
             media=media,
             enrich=enrich,
             index=index,
+            after_index=after_index if sync_service is not None else None,
             card=send_card,
         )
 
@@ -194,20 +221,35 @@ def run_worker() -> None:
         stale_running_after_s=settings.worker.stale_running_after_s,
         import_priority=settings.worker.import_priority,
         import_min_interval_s=settings.worker.import_min_interval_s,
+        heartbeat=lambda: record_heartbeat(connection),
+        heartbeat_interval_s=float(
+            getattr(settings.worker, "heartbeat_interval_s", 60)
+        ),
     )
     scheduler = BackgroundScheduler(timezone=settings.app.timezone)
     if settings.backup.enabled:
+        data_dir = settings.app.data_dir
+        backups_dir = data_dir / "backups"
         scheduler.add_job(
             backup_database,
             "cron",
             hour=settings.backup.hour_local,
             minute=0,
-            args=[
-                settings.app.data_dir / "reelbrain.db",
-                settings.app.data_dir / "backups",
-            ],
+            args=[data_dir / "reelbrain.db", backups_dir],
             kwargs={"keep": settings.backup.keep},
             id="nightly-backup",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            backup_media,
+            "cron",
+            hour=settings.backup.hour_local,
+            minute=0,
+            args=[data_dir, backups_dir],
+            kwargs={
+                "keep": getattr(settings.backup, "media_keep", settings.backup.keep)
+            },
+            id="nightly-media-backup",
             replace_existing=True,
         )
         scheduler.start()

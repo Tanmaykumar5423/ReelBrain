@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import sqlite3
 
@@ -10,9 +11,12 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from reelbrain.db.kv import KVRepository
+from reelbrain.qa import build_prompt, compact_source, extractive_answer
 from reelbrain.search.hybrid import search as hybrid_search
 
-from .render import render_no_results, render_search_results
+from .render import render_answer, render_no_results, render_search_results
+
+LOGGER = logging.getLogger(__name__)
 
 PAGE_SIZE = 5
 SESSION_TTL = 3600
@@ -108,4 +112,64 @@ async def handle_search(
         render_search_results(query, page, total=len(rows)),
         parse_mode="HTML",
         reply_markup=_markup([int(row["id"]) for row in page], session_key=session_key),
+    )
+
+
+async def _generate_answer(
+    question: str,
+    rows: list[sqlite3.Row],
+    context: ContextTypes.DEFAULT_TYPE,
+) -> tuple[str, str | None]:
+    system, user = build_prompt(question, rows)
+    answerer = context.bot_data.get("answerer")
+    if answerer is not None:
+        try:
+            result = answerer(system, user)
+            if hasattr(result, "__await__"):
+                result = await result
+            if isinstance(result, tuple):
+                return str(result[0]), (str(result[1]) if result[1] else None)
+            return str(result), None
+        except Exception:
+            LOGGER.exception("Injected answerer failed; using extractive fallback")
+            return extractive_answer(question, rows), None
+    router = context.bot_data.get("llm_router")
+    if router is not None:
+        try:
+            answer, provider = await router.answer(system, user)
+            if str(answer).strip():
+                return str(answer).strip(), provider
+        except Exception:
+            LOGGER.exception("LLM answer failed; using extractive fallback")
+    return extractive_answer(question, rows), None
+
+
+async def handle_ask(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Answer a question from saved reels with numbered citations."""
+    message = update.message
+    if message is None:
+        return
+    question = (
+        " ".join(getattr(context, "args", [])).strip() or (message.text or "").strip()
+    )
+    if not question or question.startswith("/"):
+        await message.reply_text(
+            "Use /ask followed by a question about your saved reels."
+        )
+        return
+    connection: sqlite3.Connection = context.bot_data["db"]
+    rows = _search_rows(connection, question, context, limit=5)
+    if not rows:
+        await message.reply_text(render_no_results(question))
+        return
+    answer, provider = await _generate_answer(question, rows, context)
+    sources = [compact_source(row) for row in rows]
+    open_ids = [int(row["id"]) for row in rows if row["id"] is not None]
+    await message.reply_text(
+        render_answer(question, answer, sources, provider=provider),
+        parse_mode="HTML",
+        reply_markup=_markup(open_ids) if open_ids else None,
     )

@@ -199,6 +199,30 @@ def render_status(
     )
 
 
+def render_answer(
+    question: str,
+    answer: str,
+    sources: Sequence[Mapping[str, object]],
+    *,
+    provider: str | None = None,
+) -> str:
+    """Render a grounded /ask answer with numbered source citations."""
+    del question
+    lines = ["<b>Answer</b>", escape(answer.strip())]
+    if provider:
+        lines.append(f"<i>via {escape(provider)}</i>")
+    if sources:
+        lines.extend(["", "<b>Sources</b>"])
+        for index, source in enumerate(sources, start=1):
+            title = truncate(source.get("title") or "Untitled reel", 300)
+            category = escape(source.get("category") or "Uncategorized")
+            url = escape(source.get("url") or "")
+            lines.append(
+                f'[{index}] <b>{title}</b> · {category} · <a href="{url}">Open reel</a>'
+            )
+    return _limit("\n".join(lines))
+
+
 def split_message(text: str, limit: int = MAX_MESSAGE_LENGTH) -> list[str]:
     if limit <= 0:
         raise ValueError("message limit must be positive")

@@ -175,6 +175,8 @@ categories:
   - {key: productivity, label: "Productivity",              description: "Study methods, habits, tools, workflows, time management"}
   - {key: career,       label: "Internships and placements", description: "Openings, deadlines, company updates, interview experiences, resume and referral tips, contests and hackathons with dates"}
   - {key: health,       label: "Health and workout",        description: "Exercise, nutrition, sleep, mental wellbeing"}
+  - {key: finance,      label: "Finance and money",         description: "Investing, personal finance, banking, tax, budgeting, markets, crypto and money-making advice"}
+  - {key: news,         label: "News and current affairs",  description: "Current events, politics, policy, world news, sports updates and announcements"}
   - {key: other,        label: "Other",                     description: "Anything that fits none of the above"}
 
 pipeline:
@@ -269,6 +271,7 @@ backup:
   enabled: true
   hour_local: 3
   keep: 7
+  media_keep: 7               # retained reelbrain-media-*.zip archives
 
 worker:
   poll_interval_s: 3
@@ -279,6 +282,17 @@ worker:
   import_priority: 0
   live_priority: 10
   import_min_interval_s: 20
+  heartbeat_interval_s: 60    # worker writes a heartbeat to SQLite kv
+  heartbeat_alert_after_s: 300  # bot alerts when heartbeat is older than this
+
+lightrag:
+  enabled: true               # optional companion; failures never break core
+  auto_sync: true             # incremental sync after each indexed reel
+  env_file: .lightrag/.env
+  state_file: .lightrag/sync_state.json
+  base_url: null              # null = derive from env_file
+  timeout_s: 300
+  poll_interval_s: 2
 ```
 
 Free-tier numbers above are conservative soft limits, not facts to rely on. They change; read the real values from each provider's console and adjust.
@@ -684,7 +698,7 @@ Parsing is tolerant: strip a leading and trailing Markdown code fence, extract t
 
 ### 8.2 Keyword (FTS5)
 
-Sanitize to prevent FTS syntax errors and injection: keep word tokens only, wrap each in double quotes, join with ` OR `, and add a `*` prefix wildcard to tokens of length 3 or more.
+Sanitize to prevent FTS syntax errors and injection: keep word tokens only, wrap each in double quotes, join with ` OR `, and add a `*` prefix wildcard to tokens of length 3 or more. Before building the FTS query, `search/hindi.py` expands Hindi/Hinglish synonym groups and transliterates Devanagari tokens to Latin variants (and maps common English/Hinglish equivalents such as `job`/`naukri`), so Latin queries match Devanagari transcripts and vice versa. Language metadata is normalized to compact codes (`en`, `hi`, `hi-latn`, ...) by `languages.py`; schema migration v4 rewrites legacy names such as `English`/`Hindi`.
 
 ```sql
 SELECT r.id, bm25(reels_fts, 10.0, 6.0, 8.0, 2.0, 1.0, 1.0) AS score
@@ -758,9 +772,14 @@ Cron trigger from `digest.weekday` and `digest.hour_local`. Content queries:
 
 Store the last-sent week in `kv` to prevent duplicate sends after a restart. If the bot was down during the scheduled time, send once on next start if less than 24 hours late.
 
-### 9.4 Backup
+### 9.4 Backup, media backup, and worker heartbeat
 
-Daily at `backup.hour_local`: `VACUUM INTO 'data/backups/reelbrain-YYYYMMDD.db'`, then delete all but the newest `keep` files.
+Daily at `backup.hour_local` the APScheduler worker jobs run:
+
+- Database: `VACUUM INTO` a snapshot in `data/backups/`, then delete all but the newest `backup.keep` files.
+- Media: `backup_media` writes `reelbrain-media-<UTC timestamp>.zip` containing `downloads/`, `transcripts/`, and `manifest.json` (file count, sizes, SHA-256), then keeps the newest `backup.media_keep` archives. `/storage` renders on-demand disk usage for the database, media, backups, logs, and temp files.
+
+The worker records `worker:heartbeat` (UTC timestamp and PID) in the SQLite `kv` table every `worker.heartbeat_interval_s` seconds. `/status` displays `Worker heartbeat: online/offline (...)`. The bot's scheduled `worker-heartbeat` job checks every 60 seconds; when the heartbeat is missing or older than `worker.heartbeat_alert_after_s`, it sends one Telegram alert per stale/missing episode (deduplicated in `kv`) and clears the marker once a fresh heartbeat arrives. `scripts/install_windows_tasks.ps1` registers `ReelBrain-Bot` and `ReelBrain-Worker` (plus optional `ReelBrain-LightRAG`) login tasks with restart-on-failure and no execution time limit; `scripts/uninstall_windows_tasks.ps1` removes them.
 
 ## 10. Bot layer
 
@@ -783,8 +802,16 @@ First handler group is a filter `filters.User(user_id=ALLOWED)`. Updates from an
 
 1. Extract all Instagram and Facebook URLs with the regexes in 10.4.
 2. For each: normalize, resolve share links, compute shortcode (`fb_<id>` for Facebook).
-3. In one transaction: if the shortcode exists, collect for duplicate reply; otherwise insert `reels(pending)` and `jobs(queued, priority 10)`.
-4. Reply with the acknowledgement. This must happen only after the transaction commits.
+3. In one transaction: if the shortcode exists, collect for duplicate reply; otherwise insert `reels(pending, import_batch=<batch id for multi-link messages>)` and `jobs(queued, priority 10)`.
+4. Reply with the acknowledgement. This must happen only after the transaction commits. For a multi-link batch, a background task polls `import_progress` and edits the acknowledgement with `complete/total`, running, queued, and failed counts until done; single-link acknowledgements keep their original text and are not edited. `/status` also includes Telegram batches via `import_batch`.
+
+### 10.3.1 Additional commands
+
+- `/ask <question>`: retrieves the top 5 reels, builds a numbered-source prompt (`qa.py`), calls the injected answerer or `LLMRouter.answer` (plain-text completion), and falls back to an extractive answer when providers fail; renders numbered source citations with inline open buttons.
+- `/video <id>`, `/transcript <id>`, `/bundle <id>`: resolve an id, `r<id>`, or shortcode via `artifacts.py`, find persisted files under `data/downloads/` and `data/transcripts/` (including the legacy `downloads/instagram/<shortcode>/` layout), refuse files over 50 MB, and send the file or a ZIP bundle with transcript, metadata sidecar, and reel metadata.
+- `/export [db|json|csv|ics|md]`: no argument keeps the online SQLite snapshot; `export.py` builds JSON, CSV, `.ics` deadline calendar, or a Markdown/Obsidian vault ZIP, all bounded by the 50 MB export limit.
+- `/storage`: `storage.py` disk usage report.
+- `/sync [full]`: runs `LightRAGSyncService.run` in a worker thread via `bot_data["lightrag_sync"]` when LightRAG is enabled; reports action counts and errors without exposing secrets.
 
 ### 10.4 URL handling (`urls.py`)
 
@@ -836,7 +863,7 @@ Algorithm:
 5. Insert reels with `source='import'` and jobs with priority 0.
 6. Print or send a summary: found, new, already saved.
 
-Progress is derived from job counts for `source='import'`, shown by `/status`. Restarting loses nothing because jobs are persisted.
+Progress is derived from job counts for `source='import'` or any reel with `import_batch IS NOT NULL` (Telegram batches), shown by `/status`. Restarting loses nothing because jobs are persisted.
 
 ## 12. Error handling and degradation matrix
 
@@ -914,7 +941,7 @@ Resource expectations: Whisper `base` int8 uses roughly 1 GB RAM and processes a
 - **New LLM provider:** add a block to `llm.providers` and to `llm.order`; no code change if it speaks the OpenAI API.
 - **New input channel (for example a Chrome extension or a share-sheet shortcut):** anything that inserts a `reels` row and a `jobs` row is a valid capture path.
 - **Web UI:** a read-only FastAPI app can query the same database; keep it out of the worker and bot processes.
-- **Export to Markdown or Obsidian:** iterate `reels` and write one note per reel using title, summary, tags, and URL. `lightrag/sync.py` already implements the reel-to-Markdown formatting for the optional graph companion.
+- **Exports:** `export.py` provides JSON, CSV, iCalendar, and Markdown/Obsidian vault ZIP builders (`/export <format>`); `lightrag/sync.py` separately formats reels as Markdown for the optional graph companion.
 - **Alternative download backend:** add a command builder/runner in `worker/downloaders.py` returning either a downloaded video path or a typed `DownloadError`; `extract.py` handles primary selection, the automatic instaloader fallback, and cleanup. Optional tools stay outside core dependencies in `[download]`.
 
 ## 17. Optional companion: LightRAG knowledge graph
@@ -942,6 +969,8 @@ LightRAG is an optional, out-of-process companion for exploring entity relations
 6. `--dry-run` (or a `None` client) never contacts the server and never writes state; it prints `would_insert`, `would_update`, or `unchanged` per reel.
 
 CLI secrets come from `.lightrag/.env` (`LIGHTRAG_API_KEY` by default, `--env-file` overrides the path, `--api-key-env` the variable name) or process environment; keys are never printed. Errors map to clear messages: connection failures suggest starting the server with `scripts/lightrag_server.py`, and 401/403 responses point at `LIGHTRAG_API_KEY`.
+
+`reelbrain.lightrag.service` centralizes key/URL resolution, client construction, `LightRAGSyncService`, and `summarize_sync`. In the runtime, `run_worker` passes an `after_index` hook to the pipeline that runs an incremental sync for the just-indexed reel when `lightrag.enabled` and `lightrag.auto_sync` are true (sync exceptions are logged and do not fail the reel job). `run_bot` wires `bot_data["lightrag_sync"]` for `/sync [full]` when `lightrag.enabled` is true.
 
 ### 17.3 Verified limits and operating notes
 

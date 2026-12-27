@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -11,11 +12,14 @@ from pathlib import Path
 from typing import Any
 
 from reelbrain.db.reels import ReelsRepository
+from reelbrain.languages import normalize_language
 from reelbrain.llm.prompt import build_prompt
 from reelbrain.search.embed import Embedder
 from reelbrain.search.vector import VectorBackend
 from reelbrain.worker.downloaders import DEFAULT_SLEEP_REQUEST_S
 from reelbrain.worker.extract import MediaResult, extract_media
+
+LOGGER = logging.getLogger(__name__)
 
 
 def make_enrichment_step(router, categories, *, run_async=None):
@@ -151,6 +155,7 @@ def run_pipeline(
     ocr: Callable[[sqlite3.Row], str] | None = None,
     enrich: Callable[[sqlite3.Row], dict[str, Any]] | None = None,
     index: Callable[[sqlite3.Row], None] | None = None,
+    after_index: Callable[[int], None] | None = None,
     card: Callable[[sqlite3.Row], None] | None = None,
 ) -> PipelineResult:
     """Run available steps, committing each durable result before the next step."""
@@ -195,6 +200,10 @@ def run_pipeline(
                     for name in ("transcript", "source_language")
                     if getattr(value, name, None)
                 }
+                if media_fields.get("source_language"):
+                    media_fields["source_language"] = normalize_language(
+                        media_fields["source_language"]
+                    )
                 if media_fields:
                     reels.update_fields(reel_id, media_fields)
         except Exception as error:
@@ -228,6 +237,15 @@ def run_pipeline(
     reels.update_fields(
         reel_id, {"processing_state": state, "processed_at": processed_at}
     )
+    if after_index is not None:
+        try:
+            after_index(reel_id)
+        except Exception:
+            LOGGER.warning(
+                "Post-index sync failed for reel %s; it can be retried with /sync",
+                reel_id,
+                exc_info=True,
+            )
     if card:
         card(reels.get_by_id(reel_id))
     if first_error:

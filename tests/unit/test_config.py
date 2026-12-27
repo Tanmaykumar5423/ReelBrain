@@ -55,6 +55,24 @@ def test_default_config_has_working_order_and_reasoning_overrides(
     assert settings.pipeline.gallerydl_sleep_request_s == "5.0-8.0"
     assert settings.pipeline.gallerydl_destination == "./data/downloads/instagram"
     assert settings.pipeline.gallerydl_archive_file == "./data/downloads/archive.txt"
+    assert [category.key for category in settings.categories] == [
+        "ai",
+        "dsa",
+        "productivity",
+        "career",
+        "health",
+        "finance",
+        "news",
+        "other",
+    ]
+    assert settings.worker.heartbeat_interval_s == 60
+    assert settings.worker.heartbeat_alert_after_s == 300
+    assert settings.backup.media_keep == 7
+    assert settings.lightrag.enabled is True
+    assert settings.lightrag.auto_sync is True
+    assert settings.lightrag.env_file == ".lightrag/.env"
+    assert settings.lightrag.state_file == ".lightrag/sync_state.json"
+    assert settings.lightrag.timeout_s == 300
 
 
 def test_invalid_telegram_user_id_is_readable(tmp_path, monkeypatch) -> None:

@@ -352,6 +352,22 @@ Phase 9, Phase 10, and Phase 11 are post-v1 optional add-ons: provider expansion
 
 ---
 
+## Phase 12: Ten-upgrade Telegram and library pass (2026-12-27)
+
+- [x] **T12.1 Grounded `/ask` with citations** — `qa.py`, `LLMRouter.answer`, `handle_ask`, `render_answer`, extractive fallback.
+- [x] **T12.2 Saved-file commands `/video`, `/transcript`, `/bundle`** — `artifacts.py`, `handlers_files.py`, safe lookup, legacy fallback, 50 MB refusal.
+- [x] **T12.3 Automatic LightRAG incremental sync and `/sync [full]`** — `lightrag/service.py`, pipeline `after_index` hook, runtime wiring, `/sync` handler; full 12-reel sync completed.
+- [x] **T12.4 `finance` and `news` categories** — added to `config.yaml` and config tests.
+- [x] **T12.5 Telegram batch link progress** — `import_batch`, progress polling/edits, `/status` Telegram batch progress.
+- [x] **T12.6 Richer exports** — JSON, CSV, `.ics`, Markdown/Obsidian vault ZIP via `/export <format>`; defaults preserved.
+- [x] **T12.7 Media/transcript backups and `/storage`** — `backup_media` ZIP with manifest and `media_keep` retention; storage report.
+- [x] **T12.8 Normalized language metadata and Hindi/Hinglish search** — `languages.py`, schema v4 migration, `search/hindi.py` expansion/transliteration.
+- [x] **T12.9 Always-on Windows tasks and worker heartbeat alerts** — `heartbeat.py`, Worker heartbeat, `/status` status, scheduled watchdog alert, `install_windows_tasks.ps1`/`uninstall_windows_tasks.ps1`; registration requires an elevated PowerShell.
+- [x] **T12.10 Optional Facebook profile collector docs/scripts** — `python -m reelbrain facebook-reels` documented with options, exit codes, and owner-gated Chrome login.
+  *Verified 2026-12-27:* 441 tests passed; ruff check clean; ruff format check 145 files; live full-library LightRAG sync completed with 12 `processed` documents; real DB schema v4 language normalization `en=3`, `hi=9`; Task Scheduler scripts passed PowerShell parser validation (live registration needs elevation).
+
+---
+
 ## Backlog (post-v1, unscheduled)
 
 - Read-only web search page (FastAPI) over the same database.

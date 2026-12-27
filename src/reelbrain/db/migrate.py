@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-LATEST_VERSION = 3
+LATEST_VERSION = 4
 
 
 class MigrationError(RuntimeError):
@@ -22,6 +22,28 @@ def _try_create_sqlite_vec(connection: sqlite3.Connection) -> None:
     except sqlite3.Error:
         # sqlite-vec is optional; reel_embeddings is the portable fallback.
         return
+
+
+def _normalize_source_languages(connection: sqlite3.Connection) -> None:
+    """Normalize legacy language names/locales to compact codes (e.g. en, hi)."""
+    from reelbrain.languages import normalize_language
+
+    has_reels = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reels'"
+    ).fetchone()
+    if has_reels is None:
+        return
+    rows = connection.execute(
+        "SELECT id, source_language FROM reels "
+        "WHERE source_language IS NOT NULL AND TRIM(source_language) != ''"
+    ).fetchall()
+    for reel_id, value in rows:
+        normalized = normalize_language(value)
+        if normalized and normalized != value:
+            connection.execute(
+                "UPDATE reels SET source_language = ? WHERE id = ?",
+                (normalized, reel_id),
+            )
 
 
 def migrate(connection: sqlite3.Connection) -> None:
@@ -53,6 +75,10 @@ def migrate(connection: sqlite3.Connection) -> None:
                 "INTEGER NOT NULL DEFAULT 0"
             )
             connection.execute("PRAGMA user_version = 3")
+            current_version = 3
+        if current_version < 4:
+            _normalize_source_languages(connection)
+            connection.execute("PRAGMA user_version = 4")
         connection.commit()
     except (OSError, sqlite3.Error) as error:
         connection.rollback()

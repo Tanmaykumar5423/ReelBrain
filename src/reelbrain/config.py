@@ -138,6 +138,7 @@ class BackupConfig(BaseModel):
     enabled: bool
     hour_local: int = Field(ge=0, le=23)
     keep: int = Field(gt=0)
+    media_keep: int = Field(default=7, gt=0)
 
 
 class WorkerConfig(BaseModel):
@@ -151,6 +152,20 @@ class WorkerConfig(BaseModel):
     import_priority: int
     live_priority: int
     import_min_interval_s: int = Field(ge=0)
+    heartbeat_interval_s: int = Field(default=60, gt=0)
+    heartbeat_alert_after_s: int = Field(default=300, gt=0)
+
+
+class LightRAGConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    auto_sync: bool = True
+    env_file: str = ".lightrag/.env"
+    state_file: str = ".lightrag/sync_state.json"
+    base_url: str | None = None
+    timeout_s: float = Field(default=300, gt=0)
+    poll_interval_s: float = Field(default=2, gt=0)
 
 
 class Settings(BaseModel):
@@ -167,6 +182,7 @@ class Settings(BaseModel):
     digest: DigestConfig
     backup: BackupConfig
     worker: WorkerConfig
+    lightrag: LightRAGConfig = Field(default_factory=LightRAGConfig)
     telegram_bot_token: str
     allowed_telegram_user_id: int
 

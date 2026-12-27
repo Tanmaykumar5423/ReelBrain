@@ -123,6 +123,57 @@ class LLMRouter:
         expiry = self._earliest_cooldown()
         raise AllProvidersFailed("; ".join(failures) or "no provider available", expiry)
 
+    async def answer(
+        self,
+        system: str,
+        user: str,
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> tuple[str, str]:
+        """Generate a plain-text answer with the same failover policy as enrich."""
+        failures: list[str] = []
+        calls = 0
+        for name, provider, config in self.providers:
+            if calls >= self.max_retries_per_job:
+                break
+            if self.local_only and name != "ollama":
+                continue
+            if name != "ollama" and not str(config.get("key") or "").strip():
+                continue
+            if self._in_cooldown(name) or self._soft_limit_reached(name, config):
+                continue
+            try:
+                calls += 1
+                self._record_attempt(name)
+                result = await provider.complete(
+                    system,
+                    user,
+                    json_mode="none",
+                    max_tokens=max_tokens or config.get("max_tokens", 700),
+                    temperature=(
+                        config.get("temperature", 0.2)
+                        if temperature is None
+                        else temperature
+                    ),
+                )
+                self._record_usage(name, result, system, user, config)
+                text = str(getattr(result, "text", "") or "").strip()
+                if not text:
+                    raise ValueError("provider returned an empty answer")
+                return text, name
+            except Exception as error:
+                failures.append(f"{name}: {error}")
+                if isinstance(error, RateLimited):
+                    self._record_rate_limit(name)
+                    self._cooldown(name, error.retry_after, str(error))
+                elif isinstance(error, AuthOrBilling):
+                    self._cooldown(name, 21600, str(error))
+                elif isinstance(error, Transient):
+                    self._cooldown(name, 60, str(error))
+        expiry = self._earliest_cooldown()
+        raise AllProvidersFailed("; ".join(failures) or "no provider available", expiry)
+
     def _record_attempt(self, name: str) -> None:
         self.connection.execute(
             "INSERT INTO provider_usage(provider,day,attempts) VALUES(?,?,1) "

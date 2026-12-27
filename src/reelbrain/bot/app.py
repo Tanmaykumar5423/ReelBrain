@@ -24,8 +24,11 @@ from .handlers_admin import (
     handle_retry,
     handle_stats,
     handle_status,
+    handle_storage,
+    handle_sync,
 )
 from .handlers_capture import capture_message
+from .handlers_files import handle_bundle, handle_transcript, handle_video
 from .handlers_lists import (
     handle_cat,
     handle_digest,
@@ -33,7 +36,7 @@ from .handlers_lists import (
     handle_recent,
     handle_unseen,
 )
-from .handlers_search import handle_search
+from .handlers_search import handle_ask, handle_search
 from .render import render_card
 
 
@@ -83,16 +86,22 @@ async def help_command(
             "Available commands:\n"
             "/start - check that ReelBrain is running\n"
             "/find <query> - search reels (cat:, status:, since: filters)\n"
+            "/ask <question> - answer from saved reels with citations\n"
             "/recent [n] - latest reels\n"
             "/cat <key> - reels in a category\n"
             "/unseen - reels not opened yet\n"
             "/due - deadlines in the next 14 days\n"
             "/digest - weekly digest\n"
-            "/status - queue, import, and provider status\n"
+            "/status - queue, import, provider, and worker heartbeat status\n"
+            "/video <id> - send the saved video file\n"
+            "/transcript <id> - send the saved transcript file\n"
+            "/bundle <id> - download video, transcript, and metadata as ZIP\n"
             "/retry <id> - reprocess a reel\n"
             "/delete <id> - delete a reel (asks to confirm)\n"
             "/import - import instructions and export upload\n"
-            "/export - send a database backup\n"
+            "/export [db|json|csv|ics|md] - backup or library export\n"
+            "/storage - disk usage of saved data\n"
+            "/sync [full] - sync reels to LightRAG now\n"
             "/stats - saved reels by category\n"
             "/help - show this help\n\n"
             "Send an Instagram or Facebook reel link to save it, or any other "
@@ -124,15 +133,25 @@ def build_application(
     application.add_handler(CommandHandler("start", start_command, filters=allowlist))
     application.add_handler(CommandHandler("help", help_command, filters=allowlist))
     application.add_handler(CommandHandler("find", handle_search, filters=allowlist))
+    application.add_handler(CommandHandler("ask", handle_ask, filters=allowlist))
     application.add_handler(CommandHandler("recent", handle_recent, filters=allowlist))
     application.add_handler(CommandHandler("cat", handle_cat, filters=allowlist))
     application.add_handler(CommandHandler("unseen", handle_unseen, filters=allowlist))
     application.add_handler(CommandHandler("due", handle_due, filters=allowlist))
     application.add_handler(CommandHandler("digest", handle_digest, filters=allowlist))
     application.add_handler(CommandHandler("status", handle_status, filters=allowlist))
+    application.add_handler(CommandHandler("video", handle_video, filters=allowlist))
+    application.add_handler(
+        CommandHandler("transcript", handle_transcript, filters=allowlist)
+    )
+    application.add_handler(CommandHandler("bundle", handle_bundle, filters=allowlist))
     application.add_handler(CommandHandler("retry", handle_retry, filters=allowlist))
     application.add_handler(CommandHandler("delete", handle_delete, filters=allowlist))
     application.add_handler(CommandHandler("export", handle_export, filters=allowlist))
+    application.add_handler(
+        CommandHandler("storage", handle_storage, filters=allowlist)
+    )
+    application.add_handler(CommandHandler("sync", handle_sync, filters=allowlist))
     application.add_handler(CommandHandler("stats", handle_stats, filters=allowlist))
     application.add_handler(CommandHandler("import", handle_import, filters=allowlist))
     application.add_handler(

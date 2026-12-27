@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
+from reelbrain.lightrag.service import (
+    resolve_api_key as _resolve_api_key,
+)
+from reelbrain.lightrag.service import (
+    resolve_base_url as _resolve_base_url,
+)
+from reelbrain.lightrag.service import summarize_sync
 from reelbrain.lightrag.setup_env import (
-    DEFAULT_HOST,
-    DEFAULT_PORT,
     LIGHTRAG_DIR,
     LIGHTRAG_ENV_NAME,
-    load_env_file,
 )
 from reelbrain.lightrag.sync import (
     DEFAULT_POLL_INTERVAL_S,
@@ -26,26 +29,6 @@ from reelbrain.lightrag.sync import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _resolve_api_key(env_file: Path, name: str) -> str:
-    values = load_env_file(env_file) if env_file.exists() else {}
-    return (values.get(name) or os.environ.get(name, "")).strip()
-
-
-def _resolve_base_url(env_file: Path, override: str | None) -> str:
-    if override:
-        return override.rstrip("/")
-    env_url = os.environ.get("LIGHTRAG_BASE_URL", "").strip()
-    if env_url:
-        return env_url.rstrip("/")
-    values = load_env_file(env_file) if env_file.exists() else {}
-    host = values.get("HOST", DEFAULT_HOST)
-    port = values.get("PORT", str(DEFAULT_PORT))
-    if host in ("0.0.0.0", "::"):
-        host = "127.0.0.1"
-    host_part = f"[{host}]" if ":" in host else host
-    return f"http://{host_part}:{port}"
-
-
 def _print_result(result: SyncResult) -> None:
     label = result.action.replace("_", " ")
     line = f"reel {result.reel_id}: {label} ({result.file_source})"
@@ -55,13 +38,7 @@ def _print_result(result: SyncResult) -> None:
 
 
 def _summary(results: list[SyncResult], *, dry_run: bool) -> str:
-    counts: dict[str, int] = {}
-    for result in results:
-        counts[result.action] = counts.get(result.action, 0) + 1
-    parts = [f"{count}={counts[count]}" for count in sorted(counts)]
-    prefix = "Dry run (server not contacted)" if dry_run else "Synced"
-    detail = ", ".join(parts) if parts else "no indexable reels"
-    return f"{prefix}: {len(results)} reels ({detail})"
+    return summarize_sync(results, dry_run=dry_run)
 
 
 def main(argv: list[str] | None = None) -> int:

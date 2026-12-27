@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from collections.abc import Callable
@@ -9,6 +10,8 @@ from datetime import datetime
 from typing import Any
 
 from reelbrain.db.jobs import JobsRepository, utc_now
+
+LOGGER = logging.getLogger(__name__)
 
 
 class Worker:
@@ -28,6 +31,9 @@ class Worker:
         import_priority: int = 0,
         import_min_interval_s: float = 20,
         sleeper: Callable[[float], None] = time.sleep,
+        heartbeat: Callable[[], Any] | None = None,
+        heartbeat_interval_s: float = 60,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.connection = connection
         self.clock = clock
@@ -42,11 +48,32 @@ class Worker:
         self.import_priority = import_priority
         self.import_min_interval_s = import_min_interval_s
         self.sleeper = sleeper
+        self.heartbeat = heartbeat
+        self.heartbeat_interval_s = heartbeat_interval_s
+        self.monotonic = monotonic
+        self._last_heartbeat: float | None = None
 
     def recover_stale(self) -> int:
         return self.jobs.recover_stale(self.stale_running_after_s)
 
+    def maybe_heartbeat(self) -> None:
+        if self.heartbeat is None:
+            return
+        now = self.monotonic()
+        if (
+            self._last_heartbeat is not None
+            and self.heartbeat_interval_s > 0
+            and now - self._last_heartbeat < self.heartbeat_interval_s
+        ):
+            return
+        self._last_heartbeat = now
+        try:
+            self.heartbeat()
+        except Exception:
+            LOGGER.exception("Worker heartbeat failed")
+
     def run_once(self) -> bool:
+        self.maybe_heartbeat()
         self.recover_stale()
         job = self.jobs.claim()
         if job is None:

@@ -48,8 +48,8 @@ def import_progress(
         "SUM(CASE WHEN j.status='running' THEN 1 ELSE 0 END) AS running, "
         "SUM(CASE WHEN j.status='done' THEN 1 ELSE 0 END) AS complete, "
         "SUM(CASE WHEN j.status='failed' THEN 1 ELSE 0 END) AS failed "
-        "FROM jobs j JOIN reels r ON r.id=j.reel_id WHERE r.source='import'"
-        + filter_sql,
+        "FROM jobs j JOIN reels r ON r.id=j.reel_id "
+        "WHERE (r.source='import' OR r.import_batch IS NOT NULL)" + filter_sql,
         parameters,
     ).fetchone()
     return ImportProgress(

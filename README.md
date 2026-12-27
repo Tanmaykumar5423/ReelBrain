@@ -108,18 +108,26 @@ The bot is restricted to `ALLOWED_TELEGRAM_USER_ID`. Send it an Instagram or Fac
 | Command | Purpose |
 |---|---|
 | `/start`, `/help` | Check the bot and show help |
-| `/find <query>` | Search by meaning or exact words; `cat:`, `status:`, and `since:` filters are supported |
+| `/find <query>` | Search by meaning or exact words; `cat:`, `status:`, and `since:` filters are supported; Hindi/Hinglish queries match Devanagari and Latin spellings |
+| `/ask <question>` | Answer from your saved reels with numbered citations, using the configured LLM router with an extractive fallback |
 | `/recent` | Recently saved reels |
 | `/cat <category>` | List a category |
 | `/unseen` | List reels not opened yet |
 | `/due` | List deadlines in the next 14 days |
 | `/digest` | Generate the current weekly digest |
-| `/status` | Queue, import progress, and provider usage/cooldown state |
+| `/status` | Queue, import progress, provider usage/cooldown state, and worker heartbeat online/offline state |
+| `/video <id>` | Send the saved video file from `data/downloads/` (refused if over 50 MB) |
+| `/transcript <id>` | Send the saved transcript text file from `data/transcripts/` |
+| `/bundle <id>` | Send a ZIP with the saved video, transcript, metadata sidecar, and reel metadata |
 | `/retry <id>` | Queue a reel for processing again |
 | `/delete <id>` | Ask for confirmation before deleting a reel and related rows |
-| `/export` | Send the SQLite database if it is at most 50 MB |
+| `/export [db\|json\|csv\|ics\|md]` | Send a SQLite backup (default), JSON/CSV library export, `.ics` deadline calendar, or Markdown/Obsidian vault ZIP; refused if over 50 MB |
+| `/storage` | Show disk usage for the database, downloads, transcripts, backups, logs, and temp files |
+| `/sync [full]` | Trigger an incremental or full LightRAG sync now when LightRAG is enabled |
 | `/stats` | Counts by category |
 | `/import` | Instructions for importing an Instagram/Facebook URL export |
+
+Sending several reel links in one Telegram message saves them as a batch; the acknowledgement message is edited with live `complete/total`, running, queued, and failed progress. Category keys include `finance` and `news` in addition to `ai`, `dsa`, `productivity`, `career`, `health`, and `other`. Language metadata is normalized to compact codes (`en`, `hi`, `hi-latn`, ...), so `/find padhai`, `/find पढ़ाई`, and `/find study` can retrieve the same Hindi or Hinglish reel.
 
 To import from the command line while the bot and worker are running:
 
@@ -216,24 +224,34 @@ Collection requires Chrome plus `selenium`; the interactive login happens only i
 
    Sync reads `data/reelbrain.db` read-only, formats each reel as Markdown keyed by `file_source=reelbrain-reel-<id>.md`, and stores content hashes in `.lightrag/sync_state.json`. Unchanged reels are skipped; edited reels delete the old server document and insert the new one. Useful options: `--reel-id <id>` (repeatable), `--limit <n>`, `--full` (ignore hashes), `--db`, `--state`, `--base-url`, `--timeout`, `--poll-interval`.
 
+   When `lightrag.enabled` and `lightrag.auto_sync` are true in `config.yaml` (the defaults), the worker automatically runs an incremental sync for each reel right after indexing, and the bot exposes `/sync` (incremental) and `/sync full` (re-sync every reel). Automatic sync failures are logged and never fail the reel's processing job. `lightrag.env_file`, `lightrag.state_file`, `lightrag.base_url`, `lightrag.timeout_s`, and `lightrag.poll_interval_s` control the service; keep `.lightrag/` private and gitignored. The full-library sync was run on 2026-12-27 against the real database; check `.lightrag/sync_state.json` or `/sync` for current coverage.
+
 LightRAG's Gemini free tier allows only about 8 requests/minute and 150 requests/day; the generated config is deliberately conservative (`MAX_ASYNC_LLM=2`, `MAX_PARALLEL_INSERT=1`, `EMBEDDING_BATCH_NUM=16`). A large library can take a long time or exhaust a daily quota; sync later or switch the LightRAG LLM provider with `--provider`/`--force`. Extraction failures stay visible in the LightRAG WebUI and `.lightrag/logs/lightrag.log` and are never applied to the sync state.
 
 ## Run at login
 
 ### Windows 10 Task Scheduler
 
-Use the same Windows account that owns the local `.env` and `data/` directory. In PowerShell, from the repository root with the venv created:
+Use the same Windows account that owns the local `.env` and `data/` directory. The helper script registers separate always-on tasks for the Telegram bot and the worker (so each restarts independently), triggers them at logon, allows restart on failure every minute, removes the execution time limit, and ignores duplicate instances:
 
 ```powershell
-$project = (Get-Location).Path
-$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
-$action = New-ScheduledTaskAction -Execute $python -Argument '-m reelbrain run' -WorkingDirectory $project
-$trigger = New-ScheduledTaskTrigger -AtLogOn
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName 'ReelBrain' -Action $action -Trigger $trigger -Principal $principal -Description 'Start the local ReelBrain Telegram bot and worker' -Force
+# Registers ReelBrain-Bot and ReelBrain-Worker; add -WithLightRAG for the local LightRAG server
+powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1
+
+# Start the tasks immediately after registering
+powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1 -StartNow
+
+# Optional: also register and start the local LightRAG companion
+powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1 -WithLightRAG -StartNow
 ```
 
-Open Task Scheduler, select **ReelBrain**, then choose **Run** to start it immediately. Choose **End** to stop it. To remove the login task, run `Unregister-ScheduledTask -TaskName ReelBrain -Confirm:$false`.
+Run the registration script from an elevated PowerShell window ("Run as administrator") if Task Scheduler returns `Access is denied` for your account. The script uses `.venv\Scripts\python.exe` when that virtual environment exists, otherwise the `python` on `PATH`; pass `-PythonPath` or `-ProjectRoot` to override either. Check status with `Get-ScheduledTask -TaskName 'ReelBrain*' | Format-Table TaskName, State`. Start or stop a task in Task Scheduler, with `Start-ScheduledTask` / `Stop-ScheduledTask`, or remove all ReelBrain tasks with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\uninstall_windows_tasks.ps1
+```
+
+The worker records a heartbeat in the local SQLite `kv` table every `worker.heartbeat_interval_s` seconds (default 60). `/status` shows `Worker heartbeat: online (...)` or `offline (...)`; the bot checks every 60 seconds and sends one Telegram alert when the heartbeat is missing or older than `worker.heartbeat_alert_after_s` (default 300 seconds), then resets after the worker reports fresh heartbeats again. A single `ReelBrain` task running `python -m reelbrain run` also works if you prefer one supervisor process: use the same `New-ScheduledTaskAction -Argument '-m reelbrain run'` pattern with `scripts\install_windows_tasks.ps1` if you want to customize it.
 
 ### macOS launchd
 
@@ -279,7 +297,7 @@ Run `systemctl --user daemon-reload`, `systemctl --user enable --now reelbrain.s
 
 ## Backups and evaluation
 
-When enabled in `config.yaml`, nightly backups use SQLite `VACUUM INTO` and retain the newest seven files in `data/backups/`. Startup performs `PRAGMA quick_check`; if it fails, restore a known-good backup before restarting.
+When enabled in `config.yaml`, nightly backups at `backup.hour_local` use SQLite `VACUUM INTO` and retain the newest `backup.keep` database files (default 7) in `data/backups/`. A media backup job also writes `reelbrain-media-<UTC timestamp>.zip` containing `downloads/`, `transcripts/`, and `manifest.json` (byte sizes and SHA-256 hashes) and retains the newest `backup.media_keep` archives (default 7). `/storage` reports current disk usage, and `/export` can download a database backup or JSON/CSV/iCalendar/Markdown vault export. Startup performs `PRAGMA quick_check`; if it fails, restore a known-good backup before restarting.
 
 Tests and local quality checks:
 
@@ -294,7 +312,7 @@ For private enrichment/search evaluation, follow the safe local steps in [TESTIN
 
 ## Status and verification
 
-Current build status (55 of 58 tasks complete), final test and lint results, live OCR, provider, LightRAG, download-backend, and Facebook Reel evidence, screenshots, and the short owner checklist for the remaining data-dependent gates are in [docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md). Remaining open items are T7.4 (throttle tuning on a real backlog import), T8.6 (private 40-reel golden set), and T9.5 (full-library LightRAG sync and quota tuning); steps are in [HANDOFF.md](HANDOFF.md). Live Instagram downloads with cookies/rate limits are owner-gated and were not run automatically. Live Facebook profile/channel collection with manual Chrome login is also owner-gated and covered offline with fake drivers; public single Facebook Reels were verified live with `yt-dlp`.
+Current build status (65 of 68 tasks complete), final test and lint results, live OCR, provider, LightRAG, download-backend, and Facebook Reel evidence, screenshots, and the short owner checklist for the remaining data-dependent gates are in [docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md). Remaining open items are T7.4 (throttle tuning on a real backlog import), T8.6 (private 40-reel golden set), and T9.5 (full-library LightRAG sync and quota tuning); steps are in [HANDOFF.md](HANDOFF.md). Live Instagram downloads with cookies/rate limits are owner-gated and were not run automatically. Live Facebook profile/channel collection with manual Chrome login is also owner-gated and covered offline with fake drivers; public single Facebook Reels were verified live with `yt-dlp`.
 
 ## Troubleshooting
 
@@ -308,7 +326,10 @@ Current build status (55 of 58 tasks complete), final test and lint results, liv
 - **No usable AI provider:** set a key locally in `.env` for a configured Groq, Gemini, OpenRouter, or NVIDIA provider, then run `python scripts/doctor.py`. Never paste the key into chat or logs. `doctor.py` derives expected key names from `config.yaml`.
 - **OpenRouter or NVIDIA model errors:** free models can be retired or rate-limited. Update the model id under `llm.providers.openrouter` or `llm.providers.nvidia` in `config.yaml`, keep the `extra_body` overrides that disable reasoning/thinking for JSON output, and re-run `python scripts/smoke_providers.py`.
 - **Ollama warning or placeholder:** Ollama is optional. Leave it disabled/unreachable; ReelBrain skips it. Do not install it to make the application run.
-- **LightRAG server will not start or sync fails:** run `python scripts/lightrag_setup.py` (add `--install` if the server is missing), then `python scripts/lightrag_server.py --check`. The server must be running for a non-dry-run `python scripts/lightrag_sync.py`. Check `.lightrag/logs/lightrag.log` for extraction/quota errors, and ensure `GEMINI_API_KEY` is set for embeddings. Use `--force` only when you want to rotate the LightRAG API key and WebUI password.
+- **LightRAG server will not start or sync fails:** run `python scripts/lightrag_setup.py` (add `--install` if the server is missing), then `python scripts/lightrag_server.py --check`. The server must be running for a non-dry-run `python scripts/lightrag_sync.py`, automatic post-index sync, or `/sync`. Run `/sync` (or `python scripts/lightrag_sync.py`) to resume after an error or quota limit; it skips already-synced reels. A Gemini embedding 429 quota error can stop a large sync partway; wait for the quota window or switch the LightRAG LLM provider with `scripts/lightrag_setup.py --provider openrouter --force` (embeddings still use Gemini). Check `.lightrag/logs/lightrag.log` for extraction/quota errors, and ensure `GEMINI_API_KEY` is set for embeddings. Use `--force` only when you want to rotate the LightRAG API key and WebUI password.
+- **Worker heartbeat is offline or you get a heartbeat alert:** start the worker (or both tasks via Windows Task Scheduler). `/status` shows the last heartbeat age; the bot alerts once per missing/stale episode after `worker.heartbeat_alert_after_s` seconds. If the worker keeps crashing, check `data/logs/reelbrain.log`, run `python scripts/doctor.py`, and inspect `Get-ScheduledTask -TaskName 'ReelBrain*'`.
+- **`/video`, `/transcript`, or `/bundle` says no saved file:** the reel was processed before artifact persistence or its files were removed; run `/retry <id>` to reprocess and recreate the files. Files over 50 MB are refused to stay within Telegram bot limits.
+- **`/storage` shows growing backups:** lower `backup.keep` or `backup.media_keep` in `config.yaml`; old backups are pruned on the next scheduled backup. `/export db` downloads a one-off SQLite backup.
 - **Missing ffmpeg or yt-dlp:** install the missing executable and add it to `PATH`. `python scripts/doctor.py` reports the resolved ffmpeg path, which can help identify a ShareX copy on Windows.
 - **Reel is saved but only partially processed:** `/status` shows queued/running/failed jobs; `/retry <id>` schedules a retry. Existing captions remain searchable while extraction is unavailable.
 - **Database integrity error:** stop the processes, copy the damaged database aside for diagnosis, restore the latest valid file from `data/backups/` as `data/reelbrain.db`, then restart and inspect logs.

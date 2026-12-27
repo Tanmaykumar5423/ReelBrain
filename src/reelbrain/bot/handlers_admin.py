@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import sqlite3
 import tempfile
 import uuid
@@ -15,7 +16,11 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from reelbrain.bot.render import render_status
+from reelbrain.export import EXPORT_FORMAT_ALIASES, export_bytes
+from reelbrain.heartbeat import format_heartbeat_status, heartbeat_status
 from reelbrain.importer import import_path, import_progress
+from reelbrain.lightrag.service import summarize_sync
+from reelbrain.storage import collect_storage, render_storage
 
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 MAX_EXPORT_BYTES = 50 * 1024 * 1024
@@ -40,8 +45,8 @@ async def handle_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         latest = (
             context.bot_data["db"]
             .execute(
-                "SELECT import_batch FROM reels WHERE source='import' "
-                "AND import_batch IS NOT NULL ORDER BY id DESC LIMIT 1"
+                "SELECT import_batch FROM reels WHERE import_batch IS NOT NULL "
+                "ORDER BY id DESC LIMIT 1"
             )
             .fetchone()
         )
@@ -82,6 +87,9 @@ async def handle_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         text += f"\n{provider.title()}: {provider_state}"
         if requests:
             text += f" · {requests} requests today"
+    alert_after = float(context.bot_data.get("heartbeat_alert_after_s", 300))
+    heartbeat = heartbeat_status(db, alert_after_s=alert_after)
+    text += "\n\n" + format_heartbeat_status(heartbeat)
     if progress.total:
         text += (
             f"\n\nImport progress: {progress.complete}/{progress.total} complete "
@@ -142,6 +150,25 @@ async def handle_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     message = update.message
     if message is None:
         return
+    args = getattr(context, "args", None) or []
+    fmt = str(args[0]).strip().lower() if args else ""
+    if fmt and fmt not in {"db", "sqlite", "database"}:
+        if fmt not in EXPORT_FORMAT_ALIASES:
+            await message.reply_text("Usage: /export [db|json|csv|ics|md]")
+            return
+        try:
+            filename, payload = export_bytes(context.bot_data["db"], fmt)
+        except ValueError:
+            await message.reply_text("Usage: /export [db|json|csv|ics|md]")
+            return
+        if len(payload) > MAX_EXPORT_BYTES:
+            await message.reply_text("Export is over 50 MB; export refused.")
+            return
+        with tempfile.TemporaryDirectory(prefix="reelbrain-export-") as directory:
+            export_path = Path(directory) / filename
+            export_path.write_bytes(payload)
+            await message.reply_document(document=str(export_path), filename=filename)
+        return
     db_path = Path(context.bot_data["db_path"])
     if not db_path.exists():
         await message.reply_text("Database export is not available.")
@@ -157,6 +184,53 @@ async def handle_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await message.reply_text("Database is over 50 MB; export refused.")
             return
         await message.reply_document(document=str(export_path), filename="reelbrain.db")
+
+
+async def handle_storage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Report local disk usage for videos, transcripts, backups, and logs."""
+    message = update.message
+    if message is None:
+        return
+    data_dir = context.bot_data.get("data_dir")
+    if data_dir is None:
+        db_path = context.bot_data.get("db_path")
+        data_dir = Path(db_path).parent if db_path else Path("data")
+    report = collect_storage(data_dir)
+    await message.reply_text(render_storage(report), parse_mode="HTML")
+
+
+async def handle_sync(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Run an incremental or full LightRAG sync on demand."""
+    message = update.message
+    if message is None:
+        return
+    sync_fn = context.bot_data.get("lightrag_sync")
+    if sync_fn is None:
+        await message.reply_text(
+            "LightRAG sync is not enabled. Enable lightrag in config.yaml "
+            "and start the local LightRAG server."
+        )
+        return
+    args = [str(arg).strip().lower() for arg in (getattr(context, "args", None) or [])]
+    full = any(arg in {"full", "--full", "rebuild"} for arg in args)
+    try:
+        result = await asyncio.to_thread(sync_fn, full=full)
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception as error:
+        await message.reply_text(f"LightRAG sync failed: {error}")
+        return
+    if isinstance(result, str):
+        summary = result.strip() or "Sync finished."
+    elif isinstance(result, list):
+        summary = summarize_sync(result, dry_run=False)
+    else:
+        summary = "Sync finished."
+    prefix = "Full LightRAG sync" if full else "LightRAG sync"
+    reply = f"{prefix} complete.\n{summary}"
+    if len(reply) > 4000:
+        reply = reply[:3999] + "…"
+    await message.reply_text(reply)
 
 
 async def handle_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

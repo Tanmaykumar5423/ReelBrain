@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from reelbrain.heartbeat import heartbeat_alert_if_needed
 from reelbrain.notify import TelegramNotifier
 from reelbrain.scheduling.digest import DigestService
 from reelbrain.scheduling.reminders import ReminderDispatcher
@@ -53,6 +54,25 @@ def register_scheduled_jobs(application, settings) -> None:
 
         await service.send(send)
 
+    alert_after = float(
+        getattr(
+            getattr(settings, "worker", None),
+            "heartbeat_alert_after_s",
+            300,
+        )
+    )
+
+    async def heartbeat_watch(context) -> None:
+        app = context.application
+        db = app.bot_data.get("db")
+        if db is None:
+            return
+        alert = heartbeat_alert_if_needed(db, alert_after_s=alert_after)
+        if alert:
+            await TelegramNotifier(app.bot).send(
+                settings.allowed_telegram_user_id, alert
+            )
+
     async def startup_catch_up(application) -> None:
         context = type("JobContext", (), {"application": application})()
         await reminders(context)
@@ -73,6 +93,12 @@ def register_scheduled_jobs(application, settings) -> None:
         interval=settings.reminders.poll_interval_s,
         first=0,
         name="reminder-dispatch",
+    )
+    queue.run_repeating(
+        heartbeat_watch,
+        interval=60,
+        first=60,
+        name="worker-heartbeat",
     )
     queue.run_daily(
         digest,

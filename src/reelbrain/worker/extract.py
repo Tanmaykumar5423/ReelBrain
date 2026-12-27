@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from reelbrain.languages import normalize_language
 from reelbrain.worker.downloaders import (
     DEFAULT_SLEEP_REQUEST_S,
     DownloadError,
@@ -130,7 +131,7 @@ def _persist_transcript(
         "source_url": source_url,
         "video_file": str(video_path) if video_path is not None else None,
         "transcript_file": str(target),
-        "language": source_language,
+        "language": normalize_language(source_language),
         "provider": provider,
         "characters": len(body),
         "words": len(body.split()),
@@ -390,7 +391,9 @@ def extract_media(
             try:
                 transcription = transcriber(audio)
                 transcript = str(getattr(transcription, "text", transcription) or "")
-                source_language = getattr(transcription, "language", None)
+                source_language = normalize_language(
+                    getattr(transcription, "language", None)
+                )
                 transcription_provider = getattr(transcription, "provider", None)
             except Exception:
                 logging.getLogger(__name__).exception(
