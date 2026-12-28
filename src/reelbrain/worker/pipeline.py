@@ -218,6 +218,12 @@ def run_pipeline(
             for field in ("tags", "key_points", "action_items"):
                 if isinstance(values.get(field), list):
                     values[field] = json.dumps(values[field], ensure_ascii=False)
+            if "source_language" in values:
+                normalized_language = normalize_language(values.get("source_language"))
+                if normalized_language:
+                    values["source_language"] = normalized_language
+                else:
+                    values.pop("source_language", None)
             reels.update_enrichment(reel_id, values)
         except Exception as error:
             reels.update_fields(reel_id, {"processing_state": "partial"})

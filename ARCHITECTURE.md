@@ -698,7 +698,7 @@ Parsing is tolerant: strip a leading and trailing Markdown code fence, extract t
 
 ### 8.2 Keyword (FTS5)
 
-Sanitize to prevent FTS syntax errors and injection: keep word tokens only, wrap each in double quotes, join with ` OR `, and add a `*` prefix wildcard to tokens of length 3 or more. Before building the FTS query, `search/hindi.py` expands Hindi/Hinglish synonym groups and transliterates Devanagari tokens to Latin variants (and maps common English/Hinglish equivalents such as `job`/`naukri`), so Latin queries match Devanagari transcripts and vice versa. Language metadata is normalized to compact codes (`en`, `hi`, `hi-latn`, ...) by `languages.py`; schema migration v4 rewrites legacy names such as `English`/`Hindi`.
+Sanitize to prevent FTS syntax errors and injection: keep word tokens only, wrap each in double quotes, join with ` OR `, and add a `*` prefix wildcard to tokens of length 3 or more. Before building the FTS query, `search/hindi.py` expands Hindi/Hinglish synonym groups and transliterates Devanagari tokens to Latin variants (and maps common English/Hinglish equivalents such as `job`/`naukri`), so Latin queries match Devanagari transcripts and vice versa. Language metadata is normalized to compact codes (`en`, `hi`, `hi-latn`, ...) by `languages.py`; the pipeline normalizes LLM enrichment language output before saving, and schema migration v4 rewrites legacy names such as `English`/`Hindi`.
 
 ```sql
 SELECT r.id, bm25(reels_fts, 10.0, 6.0, 8.0, 2.0, 1.0, 1.0) AS score

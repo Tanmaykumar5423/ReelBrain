@@ -364,7 +364,7 @@ Phase 9, Phase 10, and Phase 11 are post-v1 optional add-ons: provider expansion
 - [x] **T12.8 Normalized language metadata and Hindi/Hinglish search** — `languages.py`, schema v4 migration, `search/hindi.py` expansion/transliteration.
 - [x] **T12.9 Always-on Windows tasks and worker heartbeat alerts** — `heartbeat.py`, Worker heartbeat, `/status` status, scheduled watchdog alert, `install_windows_tasks.ps1`/`uninstall_windows_tasks.ps1`; registration requires an elevated PowerShell.
 - [x] **T12.10 Optional Facebook profile collector docs/scripts** — `python -m reelbrain facebook-reels` documented with options, exit codes, and owner-gated Chrome login.
-  *Verified 2026-12-27, updated 2026-12-28:* 444 tests passed; ruff check clean; ruff format check 145 files; live full-library LightRAG sync completed with 12 `processed` documents; real DB schema v4 language normalization `en=3`, `hi=9`; Task Scheduler scripts passed PowerShell parser validation (live registration needs elevation).
+  *Verified 2026-12-27, updated 2026-12-28:* 445 tests passed; ruff check clean; ruff format check 145 files; live full-library LightRAG sync completed with 12 `processed` documents; real DB schema v4 language normalization `en=3`, `hi=9`; Task Scheduler scripts passed PowerShell parser validation (live registration needs elevation).
 
 ---
 

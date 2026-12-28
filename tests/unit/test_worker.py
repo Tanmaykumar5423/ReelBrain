@@ -45,6 +45,35 @@ def test_pipeline_persists_transcript_and_source_language_from_media():
     assert row["frame_text"] == "overlay"
 
 
+def test_pipeline_normalizes_enrichment_source_language() -> None:
+    connection = database()
+    reel_id = add_reel(connection)
+    run_pipeline(
+        connection,
+        reel_id,
+        media=lambda _row: MediaResult(
+            False, False, 0, transcript="hello", source_language="en"
+        ),
+        enrich=lambda _row: {
+            "title": "Hindi title",
+            "source_language": "Hindi",
+        },
+    )
+    row = ReelsRepository(connection).get_by_id(reel_id)
+    assert row["source_language"] == "hi"
+
+    run_pipeline(
+        connection,
+        reel_id,
+        media=lambda _row: MediaResult(False, False, 0),
+        enrich=lambda _row: {
+            "title": "Hindi title",
+            "source_language": "",
+        },
+    )
+    assert ReelsRepository(connection).get_by_id(reel_id)["source_language"] == "hi"
+
+
 def test_pipeline_persists_metadata_before_media_failure() -> None:
     connection = database()
     reel_id = add_reel(connection)
