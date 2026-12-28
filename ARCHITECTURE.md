@@ -467,7 +467,7 @@ yt-dlp --dump-json --no-download --no-warnings --socket-timeout 20 <url>
 
 Extract `description` (caption), `uploader` or `channel` (author), `upload_date` (convert to `YYYY-MM-DD`), `duration`. If `duration > pipeline.max_duration_s`, set a flag to skip media steps. If this step fails, mark `partial`, schedule retry, and continue to the LLM step with whatever caption exists (usually none; then stop).
 
-Optional `--cookies-from-browser` or `--cookies` is added only when configured; metadata still comes from yt-dlp.
+Optional `--cookies-from-browser` or `--cookies` is added only when configured. When yt-dlp metadata fails for an Instagram URL and `pipeline.instaloader_fallback` is true, the runtime retries through `instaloader.Post.from_shortcode`, using local cookies when configured, to fill caption, author, upload date, and duration.
 
 ### 6.2 Step 2: Media
 

@@ -502,6 +502,6 @@ This pass implemented ten requested ReelBrain upgrades across the bot, worker, s
 
 ### 14.3 Gate and caveats
 
-- **Gate run 2026-12-27:** `python -m pytest -q` -> **441 passed** in 13.40 s; `python -m ruff check src tests scripts` -> all checks passed; `python -m ruff format --check src tests scripts` -> 145 files already formatted.
+- **Gate run 2026-12-27 (updated 2026-12-28):** `python -m pytest -q` -> **444 passed** in 22.65 s; `python -m ruff check src tests scripts` -> all checks passed; `python -m ruff format --check src tests scripts` -> 145 files already formatted. `test_extract.py` now also covers the `instaloader` metadata fallback used when yt-dlp Instagram metadata is login-gated.
 - New offline test modules cover artifacts, exports, storage/media backup, QA and `/ask`, saved-file handlers, admin features (`/export` formats, `/storage`, `/sync`, heartbeat in `/status`), heartbeat and scheduled watchdog, language/Hindi search, LightRAG service, batch capture, and config additions.
 - **Not live-verified:** Telegram handler interactions (`/ask`, `/video`, `/transcript`, `/bundle`, `/export`, `/storage`, `/sync`, batch progress edits) are covered by offline handler tests; Windows Task Scheduler tasks still need an elevated run to register; Gemini embedding quota can still pause large LightRAG syncs (resume with `/sync` or the sync script); live Facebook profile collection remains owner-gated on Selenium/Chrome/manual login.

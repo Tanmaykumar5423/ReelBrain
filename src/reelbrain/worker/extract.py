@@ -22,6 +22,8 @@ from reelbrain.worker.downloaders import (
     download_with_instaloader,
     download_with_ytdlp,
     failure_reason,
+    instaloader_failure_reason,
+    load_netscape_cookies,
     shortcode_from_url,
 )
 
@@ -143,15 +145,14 @@ def _persist_transcript(
     return target
 
 
-def fetch_metadata(
+def _fetch_metadata_ytdlp(
     url: str,
     *,
-    timeout_s: int = 120,
-    cookies_from_browser: str | None = None,
-    cookies_file: str | None = None,
-    runner: Runner | None = None,
+    timeout_s: int,
+    cookies_from_browser: str | None,
+    cookies_file: str | None,
+    runner: Runner | None,
 ) -> Metadata:
-    """Run yt-dlp without downloading media and return normalized metadata."""
     args = [
         "yt-dlp",
         "--dump-json",
@@ -199,6 +200,105 @@ def fetch_metadata(
         upload_date=_upload_date(payload.get("upload_date")),
         duration_s=normalized_duration,
     )
+
+
+def fetch_instagram_metadata(
+    url: str,
+    *,
+    cookies_file: str | None = None,
+    timeout_s: float = 120.0,
+) -> Metadata:
+    """Fetch Instagram post metadata through instaloader when yt-dlp is blocked."""
+    shortcode = shortcode_from_url(url)
+    if shortcode is None:
+        raise ExtractError(
+            "unsupported_url",
+            "could not determine the reel shortcode for instaloader",
+        )
+    try:
+        import instaloader
+    except ImportError as error:
+        raise ExtractError(
+            "unavailable",
+            "instaloader is not installed; run: python -m pip install '.[download]'",
+        ) from error
+    try:
+        loader = instaloader.Instaloader(
+            sleep=True,
+            quiet=True,
+            download_pictures=False,
+            download_videos=False,
+            download_video_thumbnails=False,
+            download_geotags=False,
+            download_comments=False,
+            save_metadata=False,
+            compress_json=False,
+            max_connection_attempts=2,
+            request_timeout=float(timeout_s),
+        )
+        if cookies_file:
+            cookie_values = load_netscape_cookies(cookies_file)
+            if cookie_values:
+                loader.context.update_cookies(cookie_values)
+                session = getattr(loader.context, "_session", None)
+                csrf_token = cookie_values.get("csrftoken")
+                if session is not None and csrf_token:
+                    session.headers.update({"X-CSRFToken": csrf_token})
+        post = instaloader.Post.from_shortcode(loader.context, shortcode)
+        caption = getattr(post, "caption", None)
+        author = getattr(post, "owner_username", None)
+        date_utc = getattr(post, "date_utc", None)
+        upload_date = date_utc.date().isoformat() if hasattr(date_utc, "date") else None
+        duration = getattr(post, "video_duration", None)
+        try:
+            duration_s = float(duration) if duration is not None else None
+        except (TypeError, ValueError):
+            duration_s = None
+        return Metadata(
+            caption=str(caption) if caption else None,
+            author=str(author) if author else None,
+            upload_date=upload_date,
+            duration_s=duration_s,
+        )
+    except DownloadError as error:
+        raise ExtractError(error.reason, str(error)) from error
+    except Exception as error:
+        reason = instaloader_failure_reason(error)
+        raise ExtractError(
+            reason, f"instaloader metadata failed ({type(error).__name__})"
+        ) from error
+
+
+def fetch_metadata(
+    url: str,
+    *,
+    timeout_s: int = 120,
+    cookies_from_browser: str | None = None,
+    cookies_file: str | None = None,
+    runner: Runner | None = None,
+    instagram_fallback: bool = False,
+) -> Metadata:
+    """Run yt-dlp without downloading media and return normalized metadata.
+
+    When ``instagram_fallback`` is enabled, an Instagram URL whose yt-dlp
+    request fails is retried through instaloader.
+    """
+    try:
+        return _fetch_metadata_ytdlp(
+            url,
+            timeout_s=timeout_s,
+            cookies_from_browser=cookies_from_browser,
+            cookies_file=cookies_file,
+            runner=runner,
+        )
+    except ExtractError:
+        if not instagram_fallback or shortcode_from_url(url) is None:
+            raise
+        return fetch_instagram_metadata(
+            url,
+            cookies_file=cookies_file,
+            timeout_s=timeout_s,
+        )
 
 
 def _download_primary(

@@ -295,7 +295,7 @@ def download_with_gallerydl(
     return find_video_file(job_dir)
 
 
-def _instaloader_failure_reason(error: Exception) -> str:
+def instaloader_failure_reason(error: Exception) -> str:
     name = type(error).__name__
     if name == "TooManyRequestsException":
         return "rate_limited"
@@ -390,7 +390,7 @@ def download_with_instaloader(
         raise
     except Exception as error:
         target.unlink(missing_ok=True)
-        reason = _instaloader_failure_reason(error)
+        reason = instaloader_failure_reason(error)
         _LOGGER.warning("instaloader fallback failed (%s)", reason)
         raise DownloadError(
             reason, f"instaloader failed ({type(error).__name__})"

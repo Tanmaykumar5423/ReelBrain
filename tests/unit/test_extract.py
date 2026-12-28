@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+import types
+from datetime import UTC, datetime
 
 import pytest
 
-from reelbrain.worker.extract import ExtractError, Metadata, fetch_metadata
+import reelbrain.worker.extract as extract_module
+from reelbrain.worker.extract import (
+    ExtractError,
+    Metadata,
+    fetch_instagram_metadata,
+    fetch_metadata,
+)
 
 
 def _completed(payload: dict) -> subprocess.CompletedProcess[str]:
@@ -135,3 +144,132 @@ def test_fetch_metadata_classifies_timeout_and_bad_json() -> None:
             ),
         )
     assert malformed.value.reason == "invalid_output"
+
+
+def test_fetch_metadata_uses_instaloader_fallback_for_instagram_only(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    def fallback(url: str, **kwargs):
+        calls.append((url, kwargs))
+        return Metadata(
+            caption="instagram caption",
+            author="creator",
+            upload_date="2026-12-27",
+            duration_s=12.5,
+        )
+
+    def failing_runner(**_):
+        return subprocess.CompletedProcess(
+            args=["yt-dlp"], returncode=1, stdout="", stderr="login required"
+        )
+
+    monkeypatch.setattr(extract_module, "fetch_instagram_metadata", fallback)
+    url = "https://www.instagram.com/reel/ABC/"
+    result = fetch_metadata(
+        url,
+        timeout_s=30,
+        cookies_file="cookies.txt",
+        runner=failing_runner,
+        instagram_fallback=True,
+    )
+
+    assert result == Metadata(
+        caption="instagram caption",
+        author="creator",
+        upload_date="2026-12-27",
+        duration_s=12.5,
+    )
+    assert calls == [(url, {"cookies_file": "cookies.txt", "timeout_s": 30})]
+
+    with pytest.raises(ExtractError):
+        fetch_metadata(url, runner=failing_runner)
+    with pytest.raises(ExtractError):
+        fetch_metadata(
+            "https://www.facebook.com/reel/123/",
+            runner=failing_runner,
+            instagram_fallback=True,
+        )
+    assert len(calls) == 1
+
+
+def test_fetch_instagram_metadata_parses_post(monkeypatch) -> None:
+    records: dict[str, object] = {}
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.cookies: dict[str, str] = {}
+            self.headers: dict[str, str] = {}
+
+    class FakeContext:
+        def __init__(self) -> None:
+            self._session = FakeSession()
+
+        def update_cookies(self, values: dict[str, str]) -> None:
+            self._session.cookies.update(values)
+
+    class FakeLoader:
+        def __init__(self, **kwargs) -> None:
+            records["loader"] = kwargs
+            self.context = FakeContext()
+
+    class FakePost:
+        @classmethod
+        def from_shortcode(cls, context, shortcode):
+            records["shortcode"] = shortcode
+            return types.SimpleNamespace(
+                caption="caption text",
+                owner_username="creator.name",
+                date_utc=datetime(2026, 12, 27, 12, 0, tzinfo=UTC),
+                video_duration=14.25,
+            )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "instaloader",
+        types.SimpleNamespace(Instaloader=FakeLoader, Post=FakePost),
+    )
+
+    result = fetch_instagram_metadata(
+        "https://www.instagram.com/reel/ABC/", timeout_s=45
+    )
+
+    assert result == Metadata(
+        caption="caption text",
+        author="creator.name",
+        upload_date="2026-12-27",
+        duration_s=14.25,
+    )
+    assert records["shortcode"] == "ABC"
+    assert records["loader"]["request_timeout"] == 45
+
+
+def test_fetch_instagram_metadata_maps_errors(monkeypatch) -> None:
+    with pytest.raises(ExtractError) as unsupported:
+        fetch_instagram_metadata("https://www.facebook.com/reel/123/")
+    assert unsupported.value.reason == "unsupported_url"
+
+    monkeypatch.setitem(sys.modules, "instaloader", None)
+    with pytest.raises(ExtractError) as missing:
+        fetch_instagram_metadata("https://www.instagram.com/reel/ABC/")
+    assert missing.value.reason == "unavailable"
+
+    class LoginRequiredException(Exception):
+        pass
+
+    class FakeLoader:
+        def __init__(self, **kwargs) -> None:
+            self.context = object()
+
+    class FakePost:
+        @classmethod
+        def from_shortcode(cls, context, shortcode):
+            raise LoginRequiredException("login needed")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "instaloader",
+        types.SimpleNamespace(Instaloader=FakeLoader, Post=FakePost),
+    )
+    with pytest.raises(ExtractError) as blocked:
+        fetch_instagram_metadata("https://www.instagram.com/reel/ABC/")
+    assert blocked.value.reason == "blocked"

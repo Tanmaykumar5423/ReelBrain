@@ -138,6 +138,9 @@ def run_worker() -> None:
             timeout_s=settings.pipeline.ytdlp_timeout_s,
             cookies_from_browser=settings.pipeline.cookies_from_browser,
             cookies_file=settings.pipeline.cookies_file,
+            instagram_fallback=bool(
+                getattr(settings.pipeline, "instaloader_fallback", True)
+            ),
         )
         return {
             "caption": result.caption,
